@@ -425,7 +425,7 @@ func (j *Job) cloud(l Login, out io.Writer) error {
 	if err := l.trust(j.Repo); err != nil {
 		return elsewhere(err.Error())
 	}
-	if _, err := git(j.Repo, "push", "-q", "--no-verify", "origin", from+":refs/heads/"+branch); err != nil {
+	if err := j.push(from, branch); err != nil {
 		return fmt.Errorf("GitHub did not take the branch: %w", err)
 	}
 	said := l.terminal(j.Repo, j.model(), text)
@@ -438,6 +438,15 @@ func (j *Job) cloud(l Login, out io.Writer) error {
 	j.save()
 	fmt.Fprintf(out, "%s runs (cloud, login %s): %s\n", j.ID, l.Name, j.URL)
 	return j.wait(l)
+}
+
+// push takes turns: when several tasks start from work that GitHub does not have yet, only the first one uploads it.
+func (j *Job) push(from, branch string) error {
+	if l := hold("git.lock", syscall.LOCK_EX); l != nil {
+		defer l.Close()
+	}
+	_, err := git(j.Repo, "-c", "http.postBuffer=200000000", "push", "-q", "--no-verify", "origin", from+":refs/heads/"+branch)
+	return err
 }
 
 var page = regexp.MustCompile(`https://claude\.ai/code/session_\w+`)

@@ -128,7 +128,7 @@ func (p Place) repo(j *Job) string {
 // copy makes the private copy of the project in which a task works, on a branch of its own.
 func (p Place) copy(j *Job) error {
 	repo := p.repo(j)
-	if l := hold("copy.lock", syscall.LOCK_EX); l != nil { // git does not like two at once in the same repository
+	if l := hold("git.lock", syscall.LOCK_EX); l != nil { // git does not like two at once in the same repository
 		defer l.Close()
 	}
 	if p.At == "" {
