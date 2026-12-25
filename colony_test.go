@@ -111,6 +111,9 @@ func must(t *testing.T, o options) (*Job, string) {
 	if s, _ := git(j.Repo, "worktree", "list"); strings.Contains(s, "\n") {
 		t.Error("a copy was left behind:", s)
 	}
+	if left, _ := filepath.Glob(home("work", "*")); len(left) > 0 {
+		t.Error("something was left behind:", left)
+	}
 	return j, out.String()
 }
 

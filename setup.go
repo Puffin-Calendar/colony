@@ -239,6 +239,7 @@ func check() error {
 					fmt.Printf("NO   %-8s %-12s %v\n", o.on, o.login, err)
 				} else {
 					fmt.Printf("ok   %-8s %-12s %3.0f s   %s\n", o.on, j.Login, time.Since(begin).Seconds(), title(j.Answer))
+					j.forget()
 				}
 			})
 		}()

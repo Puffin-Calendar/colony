@@ -12,13 +12,17 @@ import (
 type Config struct {
 	Logins    []Login `json:"logins"`
 	Computers []Place `json:"computers,omitempty"`
-	Most      int     `json:"most"` // tasks at the same time on one login
+	Most      int     `json:"most"`  // tasks at the same time on one login
+	Model     string  `json:"model"` // the same on every login, whatever its own settings say
 }
 
 func config() (c Config) {
 	load("config.json", &c)
 	if c.Most == 0 {
 		c.Most = 5
+	}
+	if c.Model == "" {
+		c.Model = "opus"
 	}
 	return c
 }

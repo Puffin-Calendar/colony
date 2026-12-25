@@ -162,9 +162,13 @@ func (p Place) back(j *Job) error {
 			return fmt.Errorf("the work is done but still on %s, in %s: %v", p.Name, repo, err)
 		}
 	}
-	if _, err := p.git(repo, "worktree", "remove", tree); err == nil && p.At != "" {
+	if _, err := p.git(repo, "worktree", "remove", tree); err != nil {
+		return nil // git keeps a copy that still holds something
+	}
+	if p.At != "" {
 		p.git(repo, "branch", "-D", j.Branch)
 	}
+	p.sh("rm -rf " + quote(filepath.Dir(tree)))
 	return nil
 }
 

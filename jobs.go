@@ -128,6 +128,9 @@ func github(repo string) bool {
 
 // try gives the task to a login, and to the next one when that one has no room after all.
 func (j *Job) try(o options, out io.Writer) (err error) {
+	if o.model == "" {
+		o.model = config().Model
+	}
 	tried := map[string]bool{}
 	var p Place
 	for {
@@ -140,7 +143,7 @@ func (j *Job) try(o options, out io.Writer) (err error) {
 		}
 		tried[l.Name] = true
 		if j.Where == "cloud" {
-			err = j.cloud(l, out)
+			err = j.cloud(l, o.model, out)
 		} else {
 			err = j.work(l, p, o.model, out)
 		}
@@ -236,11 +239,21 @@ func (j *Job) took() string {
 	return fmt.Sprintf("%d:%02d", int(d.Minutes()), int(d.Seconds())%60)
 }
 
-// drop removes a task's branch, here and on GitHub.
+// drop removes a task's branch, here and on GitHub. Its copy goes too when nothing in it is unsaved.
 func (j *Job) drop() {
+	tree := here().tree(j)
+	git(j.Repo, "worktree", "remove", tree)
 	git(j.Repo, "branch", "-D", j.Branch)
 	if j.URL != "" {
 		git(j.Repo, "push", "-q", "origin", "--delete", j.Branch)
+	}
+}
+
+// forget removes what Colony wrote down about a task.
+func (j *Job) forget() {
+	files, _ := filepath.Glob(home("jobs", j.ID+".*"))
+	for _, f := range files {
+		os.Remove(f)
 	}
 }
 
@@ -257,10 +270,7 @@ func (j *Job) work(l Login, p Place, model string, out io.Writer) error {
 	} else if err := p.copy(j); err != nil {
 		return err
 	}
-	args := []string{"claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto"}
-	if model != "" {
-		args = append(args, "--model", model)
-	}
+	args := []string{"claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--model", model}
 	line := "cd " + quote(p.tree(j)) + " && "
 	if p.At != "" && l.Dir != "" {
 		line += `CLAUDE_CONFIG_DIR="$HOME/` + filepath.Base(l.Dir) + `" `
@@ -340,7 +350,7 @@ func endWith(pid int) (stop func()) {
 const mark = "Colony-Done"
 
 // cloud opens a session of Claude Code in the cloud and waits for its branch. Everything comes back through git.
-func (j *Job) cloud(l Login, out io.Writer) error {
+func (j *Job) cloud(l Login, model string, out io.Writer) error {
 	from, text := j.Base, fmt.Sprintf(order, j.Task, "%[1]s", "Begin with `git fetch origin %[1]s && git checkout %[1]s`. "+
 		"Push to this branch after each step. When all is done, push one last empty commit to it (`git commit --allow-empty`): "+
 		"its first line is `"+mark+"`, then an empty line, then your answer: what changed, what you tried, what is open, in a few lines.")
@@ -354,7 +364,7 @@ func (j *Job) cloud(l Login, out io.Writer) error {
 		return fmt.Errorf("GitHub did not take the branch: %v", err)
 	}
 	git(j.Repo, "branch", "-f", j.Branch, from)
-	said := l.terminal(j.Repo, text)
+	said := l.terminal(j.Repo, model, text)
 	if j.URL = page.FindString(said); j.URL == "" {
 		if strings.Contains(said, "Trust this folder") {
 			return elsewhere("Claude Code there does not know yet that you trust this project: colony setup")
@@ -370,14 +380,14 @@ var page = regexp.MustCompile(`https://claude\.ai/code/session_\w+`)
 
 // terminal runs `claude --cloud`, which wants a terminal, and returns what it says. A question that only the person may
 // answer ends it.
-func (l Login) terminal(dir, text string) string {
+func (l Login) terminal(dir, model, text string) string {
 	ctx, stop := context.WithTimeout(context.Background(), 90*time.Second)
 	defer stop()
-	c := exec.CommandContext(ctx, "script", "-q", "/dev/null", "claude", "--cloud", text)
+	c := exec.CommandContext(ctx, "script", "-q", "/dev/null", "claude", "--model", model, "--cloud", text)
 	if runtime.GOOS != "darwin" {
-		c = exec.CommandContext(ctx, "script", "-qec", `claude --cloud "$COLONY_ORDER"`, "/dev/null")
+		c = exec.CommandContext(ctx, "script", "-qec", `claude --model "$COLONY_MODEL" --cloud "$COLONY_ORDER"`, "/dev/null")
 	}
-	c.Dir, c.Env = dir, l.env("COLONY_ORDER="+text)
+	c.Dir, c.Env = dir, l.env("COLONY_MODEL="+model, "COLONY_ORDER="+text)
 	pipe, _ := c.StdoutPipe()
 	if err := c.Start(); err != nil {
 		return err.Error()
@@ -413,6 +423,7 @@ func (j *Job) wait(l Login) error {
 			}
 			last, since = at, time.Now()
 			if m, _ := git(j.Repo, "log", "-1", "--format=%B", at); strings.HasPrefix(m, mark) {
+				m, _, _ = strings.Cut(m, "\n\nCo-Authored-By:")
 				j.Answer = strings.TrimSpace(strings.TrimPrefix(m, mark))
 				git(j.Repo, "branch", "-f", j.Branch, at+"^") // the work, without the mark
 				return nil

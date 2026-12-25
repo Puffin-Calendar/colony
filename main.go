@@ -27,8 +27,8 @@ What the chat uses:
 colony run "task"          do a task beside the chat, on a branch of its own; ends when the task is done
     --on <place>           cloud, here, or a computer; without it the cloud for a project on GitHub, else the least busy
     --login <name>         without it the login with the most room
-    --model <name>         not for the cloud
-colony jobs                all tasks
+    --model <name>         without it the one in Colony's settings, the newest Opus
+colony jobs                the tasks of this project
 colony tell <task> "..."   give a task in the cloud a message
 colony wait <task>         wait again for a task in the cloud
 colony stop <task>         end a task
@@ -93,8 +93,14 @@ func main() {
 			fail(fmt.Errorf("it still runs"))
 		}
 		j.drop()
+		j.forget()
 	case "jobs":
+		wd, _ := os.Getwd()
+		repo, _ := project(wd)
 		for _, j := range jobs() {
+			if j.Repo != repo {
+				continue
+			}
 			fmt.Printf("%-8s %7s  %-8s %-12s %s  %s\n", j.State, j.took(), j.Where, j.Login, j.ID, j.URL)
 		}
 	case "where":
@@ -183,6 +189,9 @@ func open(args []string) error {
 		hello += "Its sign-in ends " + l.SignInEnd.Local().Format("Monday") + ": colony login " + l.Name + ". "
 	}
 	hello += "What do you want to work on today?"
+	if !slices.Contains(args, "--model") {
+		args = append([]string{"--model", config().Model}, args...)
+	}
 	full := []string{"claude", "--settings", string(settings), "--append-system-prompt", fmt.Sprintf(brief, self) + leftover(wd)}
 	return syscall.Exec(bin, append(full, args...), l.env("COLONY_HELLO="+hello))
 }

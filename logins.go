@@ -17,9 +17,9 @@ import (
 
 // Login is one Claude Code sign-in: a folder that CLAUDE_CONFIG_DIR points to. The usual one, ~/.claude, has no Dir.
 type Login struct {
-	Name string `json:"name"`
-	Dir  string `json:"dir,omitempty"`
-	Usage
+	Name  string `json:"name"`
+	Dir   string `json:"dir,omitempty"`
+	Usage `json:"-"`
 }
 
 // Usage is what Claude Code says about a login.

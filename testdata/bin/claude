@@ -4,7 +4,8 @@ d=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 case "$*" in
 "auth status") echo '{"loggedIn":true,"email":"a@b.c","loginExpiresAt":"2030-01-02T03:04:05Z"}' ;;
 "-p /usage") cat "$d/usage" ;;
-"--cloud "*)
+"--model opus --cloud "*)
+	shift 2
 	if [ -e "$d/untrusted" ]; then echo "Trust this folder?"; sleep 60; exit; fi
 	branch=$(echo "$2" | sed -n 's/.*git checkout \([^`]*\)`.*/\1/p')
 	echo "View: https://claude.ai/code/session_$(basename "$d" | tr -cd a-z)?from=cli"
