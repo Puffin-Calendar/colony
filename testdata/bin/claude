@@ -1,0 +1,37 @@
+#!/bin/sh
+# Stands in for Claude Code in the tests. What a login does is decided by files in its folder.
+d=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+case "$*" in
+"auth status") echo '{"loggedIn":true,"email":"a@b.c","loginExpiresAt":"2030-01-02T03:04:05Z"}' ;;
+"-p /usage") cat "$d/usage" ;;
+"--cloud "*)
+	if [ -e "$d/untrusted" ]; then echo "Trust this folder?"; sleep 60; exit; fi
+	branch=$(echo "$2" | sed -n 's/.*git checkout \([^`]*\)`.*/\1/p')
+	echo "View: https://claude.ai/code/session_$(basename "$d" | tr -cd a-z)?from=cli"
+	trap '' HUP # what follows goes on after the terminal has closed, like the cloud
+	(
+		w=$(mktemp -d) && git clone -q -b "$branch" "$FAKE_GITHUB" "$w" 2>/dev/null && cd "$w" || exit
+		git config user.name cloud; git config user.email c@l
+		echo "$branch" >> cloud.txt; git add .; git commit -qm step; git push -q origin "$branch"
+		[ -e "$d/dies" ] && printf 'Current session: 100%% used · resets Dec 25 at 12am (UTC)\nCurrent week (all models): 49%% used · resets Dec 26 at 2am (UTC)\n' > "$d/usage" && exit
+		git commit -q --allow-empty -m "Colony-Done
+
+the cloud did it"
+		git push -q origin "$branch"
+	) >/dev/null 2>&1 &
+	;;
+"-p --output-format stream-json"*)
+	cat > "$TMPDIR/order"
+	echo "$(basename "$d")" >> who.txt
+	if [ -e "$d/limit" ]; then
+		echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":4000000000}}'
+		echo '{"type":"result","is_error":true,"result":"limit reached"}'
+		exit 1
+	fi
+	sleep "${FAKE_WORK:-0}"
+	grep -q "had to stop" "$TMPDIR/order" && echo again >> who.txt
+	grep -q "Change no file" "$TMPDIR/order" && rm who.txt
+	echo '{"type":"result","is_error":false,"result":"did it"}'
+	;;
+*) echo "the stand-in does not know: $*" >&2; exit 1 ;;
+esac

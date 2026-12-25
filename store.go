@@ -1,0 +1,73 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"syscall"
+)
+
+// Config is what setup writes down.
+type Config struct {
+	Logins    []Login `json:"logins"`
+	Computers []Place `json:"computers,omitempty"`
+	Most      int     `json:"most"` // tasks at the same time on one login
+}
+
+func config() (c Config) {
+	load("config.json", &c)
+	if c.Most == 0 {
+		c.Most = 5
+	}
+	return c
+}
+
+// home is Colony's own folder: settings, usage, one file for each task, and the copies the tasks work in.
+func home(p ...string) string {
+	h := os.Getenv("COLONY_DIR")
+	if h == "" {
+		u, _ := os.UserHomeDir()
+		h = filepath.Join(u, ".local", "share", "colony")
+	}
+	return filepath.Join(append([]string{h}, p...)...)
+}
+
+func load(name string, v any) {
+	if b, err := os.ReadFile(home(name)); err == nil {
+		json.Unmarshal(b, v)
+	}
+}
+
+// save replaces a file in one step, so nobody ever reads half of it.
+func save(name string, v any) {
+	b, _ := json.MarshalIndent(v, "", " ")
+	p := home(name)
+	os.MkdirAll(filepath.Dir(p), 0o700)
+	t := p + "." + strconv.Itoa(os.Getpid())
+	if os.WriteFile(t, b, 0o600) == nil {
+		os.Rename(t, p)
+	}
+}
+
+// locked lets one colony at a time read the usage and choose a login, so tasks started in the same moment spread out.
+func locked(f func()) {
+	if l := hold("lock", syscall.LOCK_EX); l != nil {
+		defer l.Close()
+	}
+	f()
+}
+
+// hold locks a file until it is closed or this program ends, however it ends. It returns nil when it did not get it.
+func hold(name string, how int) *os.File {
+	os.MkdirAll(filepath.Dir(home(name)), 0o700)
+	f, err := os.OpenFile(home(name), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil
+	}
+	if syscall.Flock(int(f.Fd()), how) != nil {
+		f.Close()
+		return nil
+	}
+	return f
+}

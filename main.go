@@ -1,5 +1,5 @@
-// Colony opens Claude Code on the login with the most room and lets it hand tasks to your other logins and to the cloud.
-// It decides by fixed rules: nothing in here asks a model.
+// Colony opens Claude Code on the login with the most room, and lets it hand tasks to the person's other logins, to the
+// cloud and to their other computers. It decides by fixed rules: nothing in here asks a model.
 package main
 
 import (
@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -18,13 +18,21 @@ import (
 
 const help = `colony                     open Claude Code here, on the login with the most room
 colony -c                  go on with the last chat of this folder
-colony run "task"          do a task beside the chat, in a copy of its own; ends when the task is done
-    --on here|cloud        where; without it the cloud when the project is on GitHub, else here
-    --login name           which login; without it the one with the most room
-    --model name           which model, only with --on here
-colony where               what is left on each login, and how busy this computer is
-colony jobs                what runs, what is done
-colony stop <job>          end a task that runs here; its copy stays
+colony setup               choose logins, add one, add a computer
+colony check               do one tiny task in every place, to see that all works
+colony where               what is left on each login, how busy each computer is
+colony login <name>        sign in again, or add a login
+
+What the chat uses:
+colony run "task"          do a task beside the chat, on a branch of its own; ends when the task is done
+    --on <place>           cloud, here, or a computer; without it the cloud for a project on GitHub, else the least busy
+    --login <name>         without it the login with the most room
+    --model <name>         not for the cloud
+colony jobs                all tasks
+colony tell <task> "..."   give a task in the cloud a message
+colony wait <task>         wait again for a task in the cloud
+colony stop <task>         end a task
+colony drop <task>         remove its branch, here and on GitHub
 `
 
 func main() {
@@ -33,6 +41,8 @@ func main() {
 		fail(open(args))
 		return
 	}
+	text := func(from int) string { return strings.TrimSpace(strings.Join(args[min(from, len(args)):], " ")) }
+	task := func() *Job { j, err := find(append(args, "")[1]); fail(err); return j }
 	switch args[0] {
 	case "run":
 		var o options
@@ -46,34 +56,57 @@ func main() {
 				words = append(words, args[i])
 			}
 		}
-		task := strings.TrimSpace(strings.Join(words, " "))
-		if task == "" || task == "-" {
+		t := strings.TrimSpace(strings.Join(words, " "))
+		if t == "" || t == "-" {
 			b, _ := io.ReadAll(os.Stdin)
-			task = strings.TrimSpace(string(b))
+			t = strings.TrimSpace(string(b))
 		}
-		if task == "" || o.on != "" && o.on != "here" && o.on != "cloud" {
-			fail(fmt.Errorf("%s", help))
+		if t == "" {
+			fail(fmt.Errorf("which task?"))
 		}
-		fail(run(task, o, os.Stdout))
-	case "where":
-		where(os.Stdout)
+		_, err := run(t, o, os.Stdout)
+		fail(err)
+	case "wait":
+		j := task()
+		if j.URL == "" || j.State != "left" {
+			fail(fmt.Errorf("%s is %s", j.ID, j.State))
+		}
+		defer hold(filepath.Join("jobs", j.ID+".lock"), syscall.LOCK_EX).Close()
+		j.State, j.Pid = "running", os.Getpid()
+		j.save()
+		err := j.wait(Login{Name: j.Login})
+		j.finish(err, os.Stdout)
+		fail(err)
+	case "tell":
+		fail(task().tell(text(2)))
+	case "stop":
+		j := task()
+		if j.State == "running" || j.State == "waiting" {
+			fail(syscall.Kill(j.Pid, syscall.SIGTERM))
+		}
+		if j.URL != "" {
+			fmt.Println("Colony no longer waits for it. The cloud session itself goes on until you end it: " + j.URL)
+		}
+	case "drop":
+		j := task()
+		if j.State == "running" || j.State == "waiting" {
+			fail(fmt.Errorf("it still runs"))
+		}
+		j.drop()
 	case "jobs":
 		for _, j := range jobs() {
-			fmt.Printf("%-8s %6s  %-5s %-12s %s  %s\n", j.State, took(&j), j.Where, j.Login, j.ID, j.URL)
+			fmt.Printf("%-8s %7s  %-8s %-12s %s  %s\n", j.State, j.took(), j.Where, j.Login, j.ID, j.URL)
 		}
-	case "stop":
-		for _, j := range jobs() {
-			if len(args) > 1 && j.ID == args[1] && j.State == "running" {
-				fail(syscall.Kill(j.Pid, syscall.SIGTERM))
-				if j.URL != "" {
-					fmt.Println("Colony no longer waits for it. The cloud session itself goes on until you end it: " + j.URL)
-				}
-				return
-			}
-		}
-		fail(fmt.Errorf("no running job of that name; `colony jobs` shows them"))
+	case "where":
+		where(os.Stdout)
+	case "setup":
+		fail(setup())
+	case "check":
+		fail(check())
+	case "login":
+		fail(signIn(text(1)))
 	case "_usage":
-		refresh(logins())
+		logins(0)
 	case "_hello":
 		b, _ := json.Marshal(map[string]string{"systemMessage": os.Getenv("COLONY_HELLO")})
 		fmt.Println(string(b))
@@ -89,30 +122,40 @@ func fail(err error) {
 	}
 }
 
-const brief = `The person opened you with Colony. Besides your own tools you can hand tasks to their other logins and to the cloud, where they run at the same time as you and use up none of this login:
+const brief = `# Colony
+
+The person opened you with Colony. Besides your own tools you can hand tasks to their other logins, to the cloud and to their other computers. They run at the same time as you and use up nothing of this login:
 
     %[1]s run "<the task>"
 
-Call it with run_in_background; you hear when it ends, and its output says what came out and on which branch. The one who does the task sees neither this chat nor uncommitted files, so write down all it needs. Without --on it goes to the cloud when the project is on GitHub. That is right for most tasks. Take --on here when a task needs something only this computer has, such as a database, a sign-in or files outside git.
-Hand over what stands on its own and takes more than a few minutes, several at once when they touch different files. Do small things and what needs this chat yourself. When one is done, say what came out in a few words; bring its branch in when the person wants it. ` + "`%[1]s where`" + ` shows what is left on each login, ` + "`%[1]s jobs`" + ` what runs.`
+Call it with run_in_background: you hear when the task ends, and the output says what came out and on which branch. Put a long task into a file and give it with <. Whoever does the task sees neither this chat nor uncommitted files, so write down all they need.
 
-// open becomes Claude Code: after this line Colony itself is gone from the screen and from memory.
+- Hand over what stands on its own and takes more than a few minutes, several at once when they touch different files. Do small things yourself, and what needs this chat.
+- Without --on a project on GitHub goes to the cloud, which is right for most tasks. Take --on here when a task needs something that only this computer has, such as a database, a sign-in or files outside git.
+- When a task is done, say in a few words what came out. Bring its branch in when the person says so, then ` + "`%[1]s drop <task>`" + `.
+- ` + "`%[1]s where`" + ` shows logins and computers, ` + "`%[1]s jobs`" + ` the tasks, ` + "`%[1]s help`" + ` the rest.`
+
+// open becomes Claude Code: after its last line nothing of Colony is left on the screen or in memory.
 func open(args []string) error {
 	bin, err := exec.LookPath("claude")
 	if err != nil {
-		return fmt.Errorf("Claude Code is not installed here: https://code.claude.com/docs/en/setup")
+		return fmt.Errorf("Claude Code is not installed: https://code.claude.com/docs/en/setup")
+	}
+	if len(config().Logins) == 0 {
+		if err := setup(); err != nil {
+			return err
+		}
 	}
 	self, _ := os.Executable()
-	here, _ := os.Getwd()
+	wd, _ := os.Getwd()
 	last := map[string]string{}
 	load("last.json", &last)
-	ls := fresh(time.Hour)
-	order := rank(ls, running(), time.Now())
+	ls := logins(time.Hour)
+	on, _ := running()
+	order := rank(ls, on, time.Now())
 	if slices.ContainsFunc(args, func(a string) bool { return slices.Contains([]string{"-c", "--continue", "-r", "--resume"}, a) }) {
-		for _, l := range ls { // a chat stays with the login it was made on
-			if l.Name == last[here] {
-				order = []Login{l}
-			}
+		if i := slices.IndexFunc(ls, func(l Login) bool { return l.Name == last[wd] }); i >= 0 {
+			order = ls[i : i+1] // a chat stays with the login it was made on
 		}
 	}
 	if len(order) == 0 {
@@ -120,47 +163,61 @@ func open(args []string) error {
 		return fmt.Errorf("no login has room now")
 	}
 	l := order[0]
-	last[here] = l.Name
+	last[wd] = l.Name
 	save("last.json", last)
-	again := exec.Command(self, "_usage") // the next start has new numbers without waiting for them
+	again := exec.Command(self, "_usage") // so the next start has new numbers without waiting for them
 	again.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	again.Start()
+
 	allow := []string{}
-	for _, w := range []string{"run", "where", "jobs", "stop"} {
+	for _, w := range []string{"run", "wait", "tell", "stop", "drop", "jobs", "where", "help"} {
 		allow = append(allow, "Bash("+self+" "+w+":*)")
 	}
-	set, _ := json.Marshal(map[string]any{
+	settings, _ := json.Marshal(map[string]any{
 		"permissions": map[string]any{"allow": allow},
-		"hooks":       map[string]any{"SessionStart": []any{map[string]any{"matcher": "startup", "hooks": []any{map[string]any{"type": "command", "command": "'" + self + "' _hello"}}}}},
+		"hooks": map[string]any{"SessionStart": []any{map[string]any{"matcher": "startup",
+			"hooks": []any{map[string]any{"type": "command", "command": quote(self) + " _hello"}}}}},
 	})
-	hello := fmt.Sprintf("Colony: login %s, %.0f%% of its five hours and %.0f%% of its week left. What do you want to work on today?", l.Name, l.Five, l.Week)
-	full := append([]string{"claude", "--settings", string(set), "--append-system-prompt", fmt.Sprintf(brief, self)}, args...)
-	return syscall.Exec(bin, full, l.env("COLONY_HELLO="+hello))
+	hello := fmt.Sprintf("Colony: login %s, %.0f%% of its five hours and %.0f%% of its week left. ", l.Name, l.Five, l.Week)
+	if !l.SignInEnd.IsZero() && time.Until(l.SignInEnd) < 3*24*time.Hour {
+		hello += "Its sign-in ends " + l.SignInEnd.Local().Format("Monday") + ": colony login " + l.Name + ". "
+	}
+	hello += "What do you want to work on today?"
+	full := []string{"claude", "--settings", string(settings), "--append-system-prompt", fmt.Sprintf(brief, self) + leftover(wd)}
+	return syscall.Exec(bin, append(full, args...), l.env("COLONY_HELLO="+hello))
+}
+
+// leftover names the tasks of this project that went on in the cloud after the chat was closed.
+func leftover(wd string) (s string) {
+	repo, _ := project(wd)
+	for _, j := range jobs() {
+		if j.State == "left" && j.URL != "" && j.Repo == repo && time.Since(j.Started) < 7*24*time.Hour {
+			s += fmt.Sprintf("\n- Nobody waits any more for the cloud task %s (%s). `wait %[1]s` in the background does.", j.ID, title(j.Task))
+		}
+	}
+	return s
 }
 
 func where(out io.Writer) {
-	now, n := time.Now(), running()
-	ls := fresh(2 * time.Minute)
-	for _, l := range append(rank(ls, n, now), slices.DeleteFunc(slices.Clone(ls), func(l Login) bool { return l.room(n[l.Name], now) > 0 })...) {
-		if l.Read.IsZero() {
-			fmt.Fprintf(out, "%-12s not signed in, or it did not answer\n", l.Name)
-			continue
+	ls, c := logins(2*time.Minute), config()
+	on, at := running()
+	first := rank(ls, on, time.Now())
+	for _, l := range ls {
+		if l.room(on[l.Name], time.Now()) == 0 {
+			first = append(first, l)
 		}
-		fmt.Fprintf(out, "%-12s five hours %3.0f%% left, new at %s   week %3.0f%% left, new %s   %d running\n", l.Name, l.Five, l.FiveR.Local().Format("15:04"), l.Week, l.WeekR.Local().Format("Mon 15:04"), n[l.Name])
 	}
-	if b, err := exec.Command("uptime").Output(); err == nil {
-		_, load, _ := strings.Cut(string(b), "load average")
-		fmt.Fprintf(out, "this computer: %d cores, load%s", runtime.NumCPU(), strings.TrimLeft(load, "s"))
+	for _, l := range first {
+		fmt.Fprintf(out, "%v   %d running\n", l, on[l.Name])
 	}
-}
-
-// stopWith ends a worker together with us, also when somebody presses Ctrl-C.
-func stopWith(pid int) {
-	c := make(chan os.Signal, 1)
-	signal.Notify(c, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	go func() {
-		<-c
-		syscall.Kill(-pid, syscall.SIGTERM)
-		os.Exit(130)
-	}()
+	for _, p := range append([]Place{here()}, c.Computers...) {
+		if b, ok := p.busy(); ok {
+			fmt.Fprintf(out, "%-12s %3.0f%% busy   %d running\n", p.Name, b*100, at[p.Name])
+		} else {
+			fmt.Fprintf(out, "%-12s does not answer\n", p.Name)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		fmt.Fprintln(out, "Windows only works inside WSL")
+	}
 }
