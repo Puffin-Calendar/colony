@@ -16,6 +16,11 @@ type Config struct {
 	Mode      string  `json:"mode"`  // Claude Code's permission mode; deny rules hold in every mode
 }
 
+const (
+	checked = "auto"              // Claude Code checks each step itself, so a task that nobody watches does not wait
+	free    = "bypassPermissions" // no checks at all
+)
+
 func config() (c Config) {
 	load("config.json", &c)
 	if c.Most == 0 {
@@ -25,7 +30,7 @@ func config() (c Config) {
 		c.Model = "opus"
 	}
 	if c.Mode == "" {
-		c.Mode = "bypassPermissions"
+		c.Mode = checked
 	}
 	return c
 }

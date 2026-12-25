@@ -39,9 +39,10 @@ cloud it starts `claude --cloud`; the last commit on the branch, named `Colony-D
 ## Good to know
 
 - A task starts from the last commit. It does not see changed files that are not committed.
-- **Claude Code works without asking you first**, in the chat and in tasks (`"mode": "bypassPermissions"` in the
-  settings, or any other permission mode of Claude Code). Your deny rules still hold. Colony also marks each project in
-  which you use it as trusted, on each login that works there. So use it in projects whose code you know.
+- **Claude Code works without asking you first**, in the chat and in tasks. It checks each step itself and stops what
+  looks risky (its mode `auto`). In the setup you can turn these checks off, as with `--dangerously-skip-permissions`.
+  Your deny rules hold either way. Colony also marks each project in which you use it as trusted, on each login that works
+  there. So use it in projects whose code you know.
 - Your chat stays on its login. When that one is used up, `colony` opens a new chat on another.
 - Settings are in `~/.local/share/colony/config.json`: `logins`, `computers`, `most` (tasks at once on one login),
   `model` and `mode`, the same for all logins.

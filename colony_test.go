@@ -432,6 +432,15 @@ func TestNameOf(t *testing.T) {
 	}
 }
 
+func TestMode(t *testing.T) {
+	for _, c := range [][3]string{{free, "", free}, {free, "n", checked}, {free, "No", checked}, {checked, "", checked},
+		{checked, "Y", free}, {"plan", "", "plan"}, {"plan", "n", "plan"}} {
+		if got := mode(c[0], c[1]); got != c[2] {
+			t.Errorf("%s answered %q: %s, want %s", c[0], c[1], got, c[2])
+		}
+	}
+}
+
 func TestRequest(t *testing.T) {
 	o, task, err := request([]string{"--on", "cloud", "Add", "a line", "--model", "sonnet"})
 	if err != nil || task != "Add a line" || o.On != "cloud" || o.Model != "sonnet" {
@@ -553,7 +562,7 @@ func TestOpen(t *testing.T) {
 	put(dir("a"), "usage", fmt.Sprintf(said, 80))
 	says(t, "_usage")
 	s := says(t, "--verbose")
-	for _, want := range []string{"login .claude-b\n", "Colony: login b, 68% of its five hours and 50% of its week left", "--model\nopus\n", "--permission-mode\nbypassPermissions\n", "--verbose"} {
+	for _, want := range []string{"login .claude-b\n", "Colony: login b, 68% of its five hours and 50% of its week left", "--model\nopus\n", "--permission-mode\nauto\n", "--verbose"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("no %q in:\n%s", want, s)
 		}

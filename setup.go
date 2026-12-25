@@ -84,8 +84,15 @@ func setup() error {
 			fmt.Println(err)
 		}
 	}
-	fmt.Printf("\nClaude Code will not ask before it does something (%q in %s), and it trusts each project in which you use Colony.\n",
-		c.Mode, home("config.json"))
+	c = config()
+	now := "no"
+	if c.Mode == free {
+		now = "yes"
+	}
+	c.Mode = mode(c.Mode, question("Claude Code checks each step itself and stops what looks risky. Skip all checks instead, as with\n"+
+		"--dangerously-skip-permissions? y or n, or Enter for "+now+":"))
+	save("config.json", c)
+	fmt.Printf("\nThat is %q in %s. Colony also trusts each project in which you use it.\n", c.Mode, home("config.json"))
 	wd, _ := os.Getwd()
 	if _, err := project(wd); err != nil {
 		fmt.Println("Done. In the folder of a project, `colony` opens a chat.")
@@ -95,6 +102,17 @@ func setup() error {
 		return check()
 	}
 	return nil
+}
+
+// mode is Claude Code's permission mode after this answer. Another one than these two was chosen by hand and stays.
+func mode(now, answer string) string {
+	switch a := strings.ToLower(answer); {
+	case strings.HasPrefix(a, "y"):
+		return free
+	case strings.HasPrefix(a, "n") && now == free:
+		return checked
+	}
+	return now
 }
 
 func choose(all []Login, answer string) []Login {
