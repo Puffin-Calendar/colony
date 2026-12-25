@@ -36,6 +36,9 @@ colony drop <task>         remove its copy and its branch, here and on GitHub
 
 func main() {
 	args := os.Args[1:]
+	if len(args) > 1 && (args[1] == "--help" || args[1] == "-h") {
+		args = args[1:]
+	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") && args[0] != "--help" && args[0] != "-h" {
 		fail(open(args))
 		return
@@ -44,18 +47,8 @@ func main() {
 	task := func() *Job { j, err := find(append(args, "")[1]); fail(err); return j }
 	switch args[0] {
 	case "run":
-		var o options
-		var words []string
-		for i := 1; i < len(args); i++ {
-			to := map[string]*string{"--on": &o.On, "--login": &o.Login, "--model": &o.Model}[args[i]]
-			if to != nil && i+1 < len(args) {
-				i++
-				*to = args[i]
-			} else {
-				words = append(words, args[i])
-			}
-		}
-		t := strings.TrimSpace(strings.Join(words, " "))
+		o, t, err := request(args[1:])
+		fail(err)
 		if t == "" || t == "-" {
 			b, _ := io.ReadAll(os.Stdin)
 			t = strings.TrimSpace(string(b))
@@ -63,7 +56,7 @@ func main() {
 		if t == "" {
 			fail(fmt.Errorf("which task?"))
 		}
-		_, err := run(t, o, os.Stdout)
+		_, err = run(t, o, os.Stdout)
 		fail(err)
 	case "again":
 		fail(task().do(os.Stdout))
@@ -106,6 +99,26 @@ func main() {
 	default:
 		fail(fmt.Errorf("there is no command %q\n\n%s", args[0], help))
 	}
+}
+
+// request reads what follows `colony run`: the options and the words of the task.
+func request(args []string) (o options, task string, err error) {
+	var words []string
+	for i := 0; i < len(args); i++ {
+		to := map[string]*string{"--on": &o.On, "--login": &o.Login, "--model": &o.Model}[args[i]]
+		switch {
+		case to != nil && i+1 < len(args):
+			i++
+			*to = args[i]
+		case to != nil:
+			return o, "", fmt.Errorf("%s needs a value", args[i])
+		case len(args[i]) > 1 && args[i][0] == '-' && !strings.ContainsAny(args[i], " \n"):
+			return o, "", fmt.Errorf("there is no option %s; a task that holds it goes in quotes", args[i])
+		default:
+			words = append(words, args[i])
+		}
+	}
+	return o, strings.TrimSpace(strings.Join(words, " ")), nil
 }
 
 func fail(err error) {

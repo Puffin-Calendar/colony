@@ -458,9 +458,9 @@ var page = regexp.MustCompile(`https://claude\.ai/code/session_\w+`)
 func (l Login) terminal(dir, model, text string) string {
 	ctx, stop := context.WithTimeout(context.Background(), 90*time.Second)
 	defer stop()
-	c := exec.CommandContext(ctx, "script", "-q", "/dev/null", "claude", "--model", model, "--cloud", text)
+	c := exec.CommandContext(ctx, "script", "-q", "/dev/null", "claude", "--model", model, "--cloud="+text)
 	if runtime.GOOS != "darwin" {
-		c = exec.CommandContext(ctx, "script", "-qec", `claude --model "$COLONY_MODEL" --cloud "$COLONY_ORDER"`, "/dev/null")
+		c = exec.CommandContext(ctx, "script", "-qec", `claude --model "$COLONY_MODEL" --cloud="$COLONY_ORDER"`, "/dev/null")
 	}
 	c.Dir, c.Env = dir, l.env("COLONY_MODEL="+model, "COLONY_ORDER="+text)
 	pipe, _ := c.StdoutPipe()

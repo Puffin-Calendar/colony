@@ -10,11 +10,11 @@ case "$*" in
 	;;
 "-p /usage") cat "$d/usage" ;;
 "--settings "*) printf '%s\n' "login $(basename "$d")" "$COLONY_HELLO" "$@" ;;
-"--model opus --cloud "*)
+"--model opus --cloud="*)
 	shift 2
 	grep -q '"hasTrustDialogAccepted": true' "$d/.claude.json" || { echo "Trust this folder?"; sleep 60; exit; }
 	[ -e "$d/closed" ] && echo "the cloud is closed" && exit 1
-	branch=$(echo "$2" | sed -n 's/.*git checkout \([^`]*\)`.*/\1/p')
+	branch=$(echo "$1" | sed -n 's/.*git checkout \([^`]*\)`.*/\1/p')
 	head -c 600 /dev/zero | tr '\0' .
 	echo "View: https://claude.ai/code/session_$(basename "$d" | tr -cd a-z)?from=cli"
 	trap '' HUP # what follows goes on after the terminal has closed, like the cloud

@@ -432,6 +432,24 @@ func TestNameOf(t *testing.T) {
 	}
 }
 
+func TestRequest(t *testing.T) {
+	o, task, err := request([]string{"--on", "cloud", "Add", "a line", "--model", "sonnet"})
+	if err != nil || task != "Add a line" || o.On != "cloud" || o.Model != "sonnet" {
+		t.Error(o, task, err)
+	}
+	if _, task, err = request([]string{"- Add --foo\n- Test it"}); err != nil || task != "- Add --foo\n- Test it" {
+		t.Error("a task that begins with a dash is a task:", task, err)
+	}
+	for _, args := range [][]string{{"--halp"}, {"Add", "--foo"}, {"--on"}} {
+		if _, task, err = request(args); err == nil {
+			t.Error("no task is meant here:", args, task)
+		}
+	}
+	if out, err := colony("run", "--help").CombinedOutput(); err != nil || !strings.Contains(string(out), "colony setup") {
+		t.Error(string(out), err)
+	}
+}
+
 // colony is this program as a process of its own.
 func colony(args ...string) *exec.Cmd {
 	c := exec.Command(os.Args[0], args...)
