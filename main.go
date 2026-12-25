@@ -80,7 +80,8 @@ func main() {
 		j.forget()
 	case "jobs":
 		wd, _ := os.Getwd()
-		repo, _ := project(wd)
+		repo, err := project(wd)
+		fail(err)
 		for _, j := range jobs() {
 			if j.Repo != repo {
 				continue
