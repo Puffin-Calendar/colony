@@ -147,6 +147,8 @@ func (e elsewhere) Error() string { return string(e) }
 func (j *Job) try(out io.Writer) (err error) {
 	tried := map[string]bool{}
 	if j.URL != "" { // its cloud session may have gone on without us
+		j.State = "running"
+		j.save()
 		if err = j.wait(Login{Name: j.Login}); err == nil {
 			return nil
 		}
