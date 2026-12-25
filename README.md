@@ -25,7 +25,9 @@ You need Claude Code, git, and Go to build it. It runs on macOS and Linux; on Wi
 4. The task gets its own copy of the project on its own branch, `colony/...`.
 5. When it is done, Claude hears of it and tells you. Nothing is merged before you say so.
 
-A login that runs out in the middle hands the task to the next one, which goes on from what is there.
+A login that runs out in the middle hands the task to the next one, which goes on from what is there. When none is left,
+or you closed the chat, `colony again <task>` goes on later. Colony never removes work that is not on a branch: when
+anything is in doubt it keeps the copy and says where it is.
 
 ## How the places talk with each other
 
@@ -35,14 +37,15 @@ cloud it starts `claude --cloud`; the last commit on the branch, named `Colony-D
 ## Good to know
 
 - A task starts from the last commit. It does not see changed files that are not committed.
-- Before a login can use the cloud for a project, you tell Claude Code once that you trust that project. `colony setup`
-  in the project asks for it. Colony never answers this for you.
+- **Claude Code works without asking you first**, in the chat and in tasks (`"mode": "bypassPermissions"` in the
+  settings, or any other permission mode of Claude Code). Your deny rules still hold. Colony also marks each project in
+  which you use it as trusted, on each login that works there. So use it in projects whose code you know.
 - Your chat stays on its login. When that one is used up, `colony` opens a new chat on another.
-- Settings are in `~/.local/share/colony/config.json`: `logins`, `computers`, `most` (tasks at once on one login) and
-  `model`, the same for all logins.
+- Settings are in `~/.local/share/colony/config.json`: `logins`, `computers`, `most` (tasks at once on one login),
+  `model` and `mode`, the same for all logins.
 
 ## State
 
-Tried for real on 24 December 2026: three logins at once on one Mac and in the cloud, messages to a running cloud task,
-a chat that hands out tasks and merges them. Tried only with stand-ins (`go test`): another computer over ssh, and a
-login that runs out in the middle.
+Tried for real on 24 and 25 December 2026: three logins at once on one Mac and in the cloud, messages to a running cloud
+task, a chat that hands out tasks and merges them, a task that was stopped and went on. Tried only with stand-ins
+(`go test`): another computer over ssh, and a login that runs out in the middle.

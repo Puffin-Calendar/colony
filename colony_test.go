@@ -2,15 +2,26 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
+
+// TestMain lets a test start this program as colony itself, to stop it from outside.
+func TestMain(m *testing.M) {
+	if os.Getenv("COLONY_AS_PROGRAM") != "" {
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
 
 var noon = time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 
@@ -61,10 +72,15 @@ func TestRank(t *testing.T) {
 	if got[0] != "soon" || on["soon"] <= on["week"] || on["week"] == 0 {
 		t.Error("what resets first should get most, but not all:", got)
 	}
+	if login("reserve", 10, 90, 1).room(0, noon) > 0 || login("reserve", 11, 90, 1).room(0, noon) == 0 {
+		t.Error("a tenth of each window stays free")
+	}
 	if r := login("used", 0, 90, 1).room(0, noon.Add(2*time.Hour)); r == 0 {
 		t.Error("after the reset a login has room again")
 	}
 }
+
+func put(dir, name, text string) { os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600) }
 
 // world is a project on a made-up GitHub, with logins and one other computer.
 func world(t *testing.T, names ...string) (repo string, dir func(login string) string) {
@@ -83,7 +99,8 @@ func world(t *testing.T, names ...string) (repo string, dir func(login string) s
 	for _, n := range names {
 		os.MkdirAll(dir(n), 0o700)
 		os.MkdirAll(filepath.Join(root, "studio", ".claude-"+n), 0o700)
-		os.WriteFile(filepath.Join(dir(n), "usage"), fmt.Appendf(nil, said, 50), 0o600)
+		put(dir(n), "usage", fmt.Sprintf(said, 50))
+		put(dir(n), ".claude.json", "{}")
 		c.Logins = append(c.Logins, Login{Name: n, Dir: dir(n)})
 	}
 	save("config.json", c)
@@ -92,7 +109,8 @@ func world(t *testing.T, names ...string) (repo string, dir func(login string) s
 		git config --global user.name t; git config --global user.email t@t; git config --global init.defaultBranch main
 		git init -q --bare "$FAKE_GITHUB"; git init -q shop; cd shop
 		git remote add origin https://github.com/x/shop.git; git config url."$FAKE_GITHUB".insteadOf https://github.com/x/shop.git
-		echo hi > a.txt; git add .; git commit -qm one`)
+		echo hi > a.txt; git add .; git commit -qm one
+		printf '#!/bin/sh\nexit 1\n' | tee .git/hooks/pre-push > .git/hooks/pre-commit; chmod +x .git/hooks/pre-*`)
 	sh.Dir = root
 	if out, err := sh.CombinedOutput(); err != nil {
 		t.Fatal(string(out))
@@ -101,20 +119,28 @@ func world(t *testing.T, names ...string) (repo string, dir func(login string) s
 	return repo, dir
 }
 
-func must(t *testing.T, o options) (*Job, string) {
+func must(t *testing.T, task string, o options) (*Job, string) {
 	t.Helper()
 	var out bytes.Buffer
-	j, err := run("Add a line", o, &out)
+	j, err := run(task, o, &out)
 	if err != nil {
 		t.Fatal(err, out.String())
 	}
+	tidy(t, j)
+	return j, out.String()
+}
+
+// tidy checks that nothing but the branch is left of a task.
+func tidy(t *testing.T, j *Job) {
+	t.Helper()
 	if s, _ := git(j.Repo, "worktree", "list"); strings.Contains(s, "\n") {
 		t.Error("a copy was left behind:", s)
 	}
-	if left, _ := filepath.Glob(home("work", "*")); len(left) > 0 {
-		t.Error("something was left behind:", left)
+	for _, h := range []string{home(), filepath.Join(os.Getenv("OTHER_HOME"), "colony")} {
+		if left, _ := filepath.Glob(filepath.Join(h, "work", "*")); len(left) > 0 {
+			t.Error("something was left behind:", left)
+		}
 	}
-	return j, out.String()
 }
 
 func show(t *testing.T, j *Job, file string) string {
@@ -124,8 +150,9 @@ func show(t *testing.T, j *Job, file string) string {
 
 func TestHere(t *testing.T) {
 	repo, _ := world(t, "a")
-	os.WriteFile(filepath.Join(repo, "b.txt"), []byte("new"), 0o600)
-	j, out := must(t, options{on: "here"})
+	t.Setenv("ANTHROPIC_API_KEY", "x")
+	put(repo, "b.txt", "new")
+	j, out := must(t, "Add a line", options{On: "here"})
 	if show(t, j, "who.txt") != ".claude-a" || j.Answer != "did it" || !strings.Contains(out, "without 1 changed files") {
 		t.Error(j, out)
 	}
@@ -136,24 +163,74 @@ func TestHere(t *testing.T) {
 
 func TestNothingChanged(t *testing.T) {
 	repo, _ := world(t, "a")
-	run("Look. Change no file.", options{on: "here"}, new(bytes.Buffer))
+	must(t, "Look. Change no file.", options{On: "here"})
 	if s, _ := git(repo, "branch", "--list", "colony/*"); s != "" {
 		t.Error("an empty branch stayed:", s)
 	}
 }
 
+func TestPackages(t *testing.T) {
+	repo, _ := world(t, "a")
+	sh := exec.Command("sh", "-ec", `mkdir -p node_modules web/node_modules .venv; touch node_modules/x web/node_modules/x .venv/x web/w
+		printf 'node_modules\n.venv\n' > .gitignore; git add .; git commit -qnm two`)
+	sh.Dir = repo
+	sh.Run()
+	j, _ := must(t, "List the packages", options{On: "here"})
+	if s := show(t, j, "packages.txt"); s != "node_modules\nweb/node_modules" {
+		t.Errorf("a copy should have the node packages and no Python environment: %q", s)
+	}
+}
+
+// Whatever a task does with git, its work comes home or its copy stays.
+func TestNoWorkIsLost(t *testing.T) {
+	for _, on := range []string{"here", "studio"} {
+		t.Run(on, func(t *testing.T) { noWorkIsLost(t, on) })
+	}
+}
+
+func noWorkIsLost(t *testing.T, on string) {
+	repo, _ := world(t, "a")
+	git(repo, "config", "status.showUntrackedFiles", "no")
+	for _, task := range []string{"Add a line", "Leave the branch", "Make a branch"} {
+		j, _ := must(t, task, options{On: on})
+		if show(t, j, "who.txt") != ".claude-a" {
+			t.Errorf("%s, %s: the work is not on %s", on, task, j.Branch)
+		}
+	}
+	git(repo, "config", "--unset", "status.showUntrackedFiles")
+
+	if _, err := run("Change both", options{On: on}, new(bytes.Buffer)); err == nil || !strings.Contains(err.Error(), "its copy stays in") {
+		t.Error("two lines of work, and nobody was told:", err)
+	}
+
+	var out bytes.Buffer
+	j, err := run("Break git", options{On: on}, &out)
+	if err == nil || !strings.Contains(err.Error(), "its copy stays in") || !strings.Contains(out.String(), "did it") {
+		t.Fatal("the work could not be committed, and nobody was told:", err, out.String())
+	}
+	if j.drop() == nil {
+		t.Error("drop removed work that is not committed")
+	}
+	p, _ := named(on, config().Computers)
+	lock, _ := p.git(p.tree(j), "rev-parse", "--path-format=absolute", "--git-path", "index.lock")
+	os.Remove(lock)
+	if j, err = find(j.ID); err != nil || j.do(new(bytes.Buffer)) != nil || show(t, j, "who.txt") != ".claude-a\n.claude-a\nagain" {
+		t.Error("the task should go on from its copy:", err, show(t, j, "who.txt"))
+	}
+}
+
 func TestNextLogin(t *testing.T) {
 	_, dir := world(t, "a", "b")
-	os.WriteFile(filepath.Join(dir("a"), "limit"), nil, 0o600)
-	os.WriteFile(filepath.Join(dir("b"), "usage"), fmt.Appendf(nil, said, 80), 0o600) // a comes first
-	j, out := must(t, options{on: "here"})
+	put(dir("a"), "limit", "")
+	put(dir("b"), "usage", fmt.Sprintf(said, 80)) // a comes first
+	j, out := must(t, "Add a line", options{On: "here"})
 	if j.Login != "b" || show(t, j, "who.txt") != ".claude-a\n.claude-b\nagain" {
 		t.Error("b should go on from what a wrote:", show(t, j, "who.txt"), out)
 	}
-	if j, _ = must(t, options{on: "here"}); j.Login != "b" || strings.Contains(show(t, j, "who.txt"), "claude-a") {
+	if j, _ = must(t, "Add a line", options{On: "here"}); j.Login != "b" || strings.Contains(show(t, j, "who.txt"), "claude-a") {
 		t.Error("a was refused and still got work")
 	}
-	if _, err := run("x", options{on: "here", login: "a"}, new(bytes.Buffer)); err == nil {
+	if _, err := run("x", options{On: "here", Login: "a"}, new(bytes.Buffer)); err == nil {
 		t.Error("a has no room, and that should be said")
 	}
 }
@@ -166,7 +243,7 @@ func TestSpread(t *testing.T) {
 	on := map[string]int{}
 	for range 6 {
 		wait.Go(func() {
-			j, err := run("Add a line", options{on: "studio"}, new(bytes.Buffer))
+			j, err := run("Add a line", options{On: "studio"}, new(bytes.Buffer))
 			if err != nil {
 				t.Error(err)
 			}
@@ -183,14 +260,14 @@ func TestSpread(t *testing.T) {
 
 func TestOtherComputer(t *testing.T) {
 	world(t, "a")
-	j, _ := must(t, options{on: "studio"})
+	j, _ := must(t, "Add a line", options{On: "studio"})
 	if show(t, j, "who.txt") != ".claude-a" || j.Where != "studio" {
 		t.Error(j)
 	}
 	if left, _ := filepath.Glob(filepath.Join(os.Getenv("OTHER_HOME"), "colony", "work", "*", "tree")); len(left) > 0 {
 		t.Error("a copy was left there:", left)
 	}
-	if _, err := run("x", options{on: "nowhere"}, new(bytes.Buffer)); err == nil {
+	if _, err := run("x", options{On: "nowhere"}, new(bytes.Buffer)); err == nil {
 		t.Error("there is no such computer")
 	}
 	if p := freest([]Place{{Name: "off", At: "me@off"}}, nil); p.Name != "here" {
@@ -198,35 +275,92 @@ func TestOtherComputer(t *testing.T) {
 	}
 }
 
-func TestCloud(t *testing.T) {
+// Tasks that run out together must not wait for each other's place.
+func TestAllRunOut(t *testing.T) {
 	_, dir := world(t, "a", "b")
-	look = 200 * time.Millisecond
-	os.WriteFile(filepath.Join(dir("a"), "untrusted"), nil, 0o600)
-	os.WriteFile(filepath.Join(dir("b"), "usage"), fmt.Appendf(nil, said, 80), 0o600)
-	j, out := must(t, options{})
-	if j.Where != "cloud" || j.Login != "b" || j.Answer != "the cloud did it" || !strings.Contains(out, "you trust this project") {
+	defer func(n int) { slots = n }(slots)
+	slots = 2
+	t.Setenv("FAKE_WORK", "1")
+	put(dir("a"), "limit", "")
+	put(dir("b"), "usage", fmt.Sprintf(said, 88))
+	var wait sync.WaitGroup
+	for range 2 {
+		wait.Go(func() {
+			if j, err := run("Add a line", options{On: "here"}, new(bytes.Buffer)); err != nil || j.Login != "b" {
+				t.Error(err)
+			}
+		})
+	}
+	wait.Wait()
+}
+
+func fast(t *testing.T) {
+	a, b, c := look, patience, fresh
+	look, patience, fresh = 200*time.Millisecond, 8*time.Second, 0
+	t.Cleanup(func() { look, patience, fresh = a, b, c })
+}
+
+func onGitHub(j *Job) string {
+	s, _ := git(j.Repo, "ls-remote", "origin", "refs/heads/colony/*")
+	return s
+}
+
+func TestCloud(t *testing.T) {
+	_, dir := world(t, "a", "b", "c")
+	fast(t)
+	put(dir("a"), "closed", "")
+	put(dir("b"), "usage", fmt.Sprintf(said, 80))
+	put(dir("c"), "usage", fmt.Sprintf(said, 88))
+	j, out := must(t, "Add a line", options{})
+	if j.Where != "cloud" || j.Login != "b" || j.Answer != "the cloud did it" || !strings.Contains(out, "the cloud is closed") {
 		t.Error(j, out)
 	}
 	if s, _ := git(j.Repo, "log", "--format=%s", j.Branch); s != "step\none" {
 		t.Error("the branch should hold the work and not the mark:", s)
 	}
-	j.drop()
-	if s, _ := git(j.Repo, "ls-remote", "origin", "colony/*"); s != "" {
-		t.Error("the branch stayed on GitHub:", s)
+
+	// Somebody has the branch open and asks for it again.
+	git(j.Repo, "checkout", "-q", j.Branch)
+	j.State = "left"
+	if err := j.do(new(bytes.Buffer)); err == nil || !strings.Contains(err.Error(), "cannot follow") {
+		t.Error("git cannot move an open branch, and nobody was told:", err)
+	}
+	git(j.Repo, "checkout", "-q", "main")
+	if err := j.do(new(bytes.Buffer)); err != nil {
+		t.Error("the answer was there already:", err)
+	}
+	if err := j.drop(); err != nil || onGitHub(j) != "" {
+		t.Error("the branch stayed on GitHub:", err, onGitHub(j))
+	}
+
+	put(dir("c"), "one", "")
+	if j, _ = must(t, "Add a line", options{Login: "c"}); show(t, j, "cloud.txt") != j.Branch {
+		t.Error("the work was in the last commit, and is gone")
 	}
 }
 
 func TestCloudRunsOut(t *testing.T) {
-	_, dir := world(t, "a", "b")
-	look, patience = 200*time.Millisecond, 8*time.Second
-	defer func() { patience = 20 * time.Minute }()
-	os.WriteFile(filepath.Join(dir("a"), "dies"), nil, 0o600)
-	os.WriteFile(filepath.Join(dir("b"), "usage"), fmt.Appendf(nil, said, 80), 0o600)
-	fresh = 0
-	defer func() { fresh = time.Minute }()
-	j, out := must(t, options{})
-	if j.Login != "b" || !strings.HasSuffix(j.Branch, "-2") || len(strings.Split(show(t, j, "cloud.txt"), "\n")) != 2 {
-		t.Error("b should go on from what a pushed:", j, out)
+	_, dir := world(t, "a", "b", "c")
+	fast(t)
+	put(dir("a"), "dies", "")
+	put(dir("b"), "closed", "")
+	put(dir("b"), "usage", fmt.Sprintf(said, 80))
+	put(dir("c"), "usage", fmt.Sprintf(said, 88))
+	j, out := must(t, "Add a line", options{})
+	if j.Login != "c" || !strings.HasSuffix(j.Branch, "-2") || len(strings.Split(show(t, j, "cloud.txt"), "\n")) != 2 {
+		t.Error("c should go on from what a pushed:", j, out)
+	}
+	if j.drop() != nil || onGitHub(j) != "" {
+		t.Error("a branch stayed on GitHub:", onGitHub(j))
+	}
+
+	put(dir("a"), "usage", fmt.Sprintf(said, 50))
+	j, err := run("Add a line", options{Login: "a"}, new(bytes.Buffer))
+	if err == nil || j.State != "left" || !strings.Contains(err.Error(), "colony again "+j.ID) {
+		t.Error("nobody can go on now, but the session is still there:", j, err)
+	}
+	if s := leftover(j.Repo); !strings.Contains(s, j.ID) {
+		t.Error("the next chat should hear of it:", s)
 	}
 }
 
@@ -238,5 +372,189 @@ func TestLeft(t *testing.T) {
 	}
 	if on, _ := running(); on["a"] != 0 {
 		t.Error("a task that has ended still counts")
+	}
+}
+
+func TestUsageStays(t *testing.T) {
+	_, dir := world(t, "a")
+	logins(0)
+	os.Remove(filepath.Join(dir("a"), "usage"))
+	if l := logins(0)[0]; l.Five != 68 || l.Read.IsZero() || time.Since(l.Asked) > time.Minute {
+		t.Error("one bad moment, and the login is gone:", l)
+	}
+	put(dir("a"), "out", "")
+	if l := logins(0)[0]; !l.Read.IsZero() {
+		t.Error("it is signed out")
+	}
+}
+
+func TestTrust(t *testing.T) {
+	_, dir := world(t, "a")
+	l := config().Logins[0]
+	put(dir("a"), ".claude.json", `{"big":12345678901234567890,"projects":{"/other":{"x":["<a>"]}}}`)
+	for range 2 {
+		if err := l.trust("/p"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(dir("a"), ".claude.json"))
+	var c struct {
+		Big      json.Number
+		Projects map[string]struct {
+			X   []string
+			Has bool `json:"hasTrustDialogAccepted"`
+		}
+	}
+	json.Unmarshal(b, &c)
+	if c.Big != "12345678901234567890" || len(c.Projects["/other"].X) != 1 || c.Projects["/other"].Has || !c.Projects["/p"].Has {
+		t.Error(string(b))
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir("a"), ".claude.json?*")); len(left) > 0 {
+		t.Error("left behind:", left)
+	}
+	home, _ := os.UserHomeDir()
+	if l.trust(home); strings.Contains(string(b), home+`"`) {
+		t.Error("a whole home folder is no project")
+	}
+	put(dir("a"), ".claude.json", "{broken")
+	if l.trust("/p") == nil {
+		t.Error("a file that nobody understands must stay as it is")
+	}
+}
+
+func TestNameOf(t *testing.T) {
+	others := []Place{{Name: "studio", At: "me@studio.local"}}
+	for at, want := range map[string]string{"me@mini.local": "mini", "me@studio.local": "studio", "you@studio.home": "you@studio.home",
+		"me@192.168.1.20": "me@192.168.1.20", "me@cloud.example.com": "me@cloud.example.com"} {
+		if n := nameOf(at, others); n != want {
+			t.Errorf("%s is called %s, not %s", at, n, want)
+		}
+	}
+}
+
+// colony is this program as a process of its own.
+func colony(args ...string) *exec.Cmd {
+	c := exec.Command(os.Args[0], args...)
+	c.Env = append(os.Environ(), "COLONY_AS_PROGRAM=1")
+	return c
+}
+
+func says(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := colony(args...).CombinedOutput()
+	if err != nil {
+		t.Fatal(args, err, string(out))
+	}
+	return string(out)
+}
+
+// atWork waits until so many tasks are at work and returns the ids of their processes.
+func atWork(t *testing.T, n int) (pids []int) {
+	t.Helper()
+	for range 100 {
+		pids = nil
+		files, _ := filepath.Glob(home("work", "*", "pid"))
+		there, _ := filepath.Glob(filepath.Join(os.Getenv("OTHER_HOME"), "colony", "work", "*", "pid"))
+		for _, f := range append(files, there...) {
+			var pid int
+			if b, _ := os.ReadFile(f); len(b) > 0 {
+				fmt.Sscan(string(b), &pid)
+				pids = append(pids, pid)
+			}
+		}
+		if len(pids) == n {
+			time.Sleep(300 * time.Millisecond) // until each is Claude Code and not the shell before it
+			return pids
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("the tasks did not start")
+	return nil
+}
+
+func gone(t *testing.T, pids []int) {
+	t.Helper()
+	for _, p := range pids {
+		if syscall.Kill(p, 0) == nil {
+			t.Error("a worker goes on without its colony:", p)
+		}
+	}
+}
+
+func TestStopAndAgain(t *testing.T) {
+	repo, _ := world(t, "a")
+	t.Setenv("FAKE_WORK", "30")
+	c := colony("run", "--on", "here", "Add a line")
+	c.Start()
+	pids := atWork(t, 1)
+	id := jobs()[0].ID
+	says(t, "stop", id)
+	c.Wait()
+	gone(t, pids)
+	if s := says(t, "jobs"); !strings.HasPrefix(s, "stopped") || leftover(repo) != "" {
+		t.Error("stopped by the person, so nobody should go on by itself:", s)
+	}
+
+	c = colony("again", id)
+	c.Start()
+	atWork(t, 1)
+	c.Process.Kill() // now nothing can clean up
+	c.Wait()
+	if s := says(t, "jobs"); !strings.HasPrefix(s, "left") || !strings.Contains(leftover(repo), id) {
+		t.Error("nobody waits for it any more:", s)
+	}
+	t.Setenv("FAKE_WORK", "0")
+	pids = atWork(t, 1)
+	if s := says(t, "again", id); !strings.Contains(s, "is done after") {
+		t.Error(s)
+	}
+	gone(t, pids)
+	j, _ := find(id)
+	tidy(t, j)
+	says(t, "drop", id)
+	if s := says(t, "jobs"); s != "" || exec.Command("git", "rev-parse", "-q", "--verify", j.Branch).Run() == nil {
+		t.Error("something of it is still there:", s)
+	}
+}
+
+// A check runs several tasks in one process, one of them on another computer.
+func TestAllWorkersEnd(t *testing.T) {
+	world(t, "a")
+	os.RemoveAll(os.Getenv("FAKE_GITHUB"))
+	t.Setenv("FAKE_WORK", "30")
+	c := colony("check")
+	c.Start()
+	pids := atWork(t, 2)
+	c.Process.Signal(syscall.SIGTERM)
+	c.Wait()
+	gone(t, pids)
+}
+
+func TestOpen(t *testing.T) {
+	repo, dir := world(t, "a", "b")
+	put(dir("a"), "usage", fmt.Sprintf(said, 80))
+	says(t, "_usage")
+	s := says(t, "--verbose")
+	for _, want := range []string{"login .claude-b\n", "Colony: login b, 68% of its five hours and 50% of its week left", "--model\nopus\n", "--permission-mode\nbypassPermissions\n", "--verbose"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("no %q in:\n%s", want, s)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir("b"), ".claude.json")); !strings.Contains(string(b), repo) {
+		t.Error("Claude Code will ask about trust:", string(b))
+	}
+	put(dir("a"), "usage", fmt.Sprintf(said, 1))
+	says(t, "_usage")
+	if s := says(t, "-c"); !strings.HasPrefix(s, "login .claude-b\n") {
+		t.Error("a chat goes on with the login it was made on:", s)
+	}
+	if s := says(t); !strings.HasPrefix(s, "login .claude-a\n") {
+		t.Error("a new chat takes the login with the most room:", s)
+	}
+	if s := says(t, "where"); !strings.HasPrefix(s, "a ") || !strings.Contains(s, "studio") {
+		t.Error(s)
+	}
+	if out, err := colony("check-docs", "--strict").CombinedOutput(); err == nil {
+		t.Error("a command that does not exist cannot work:", string(out))
 	}
 }

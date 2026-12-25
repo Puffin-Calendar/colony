@@ -8,9 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"slices"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -30,9 +29,9 @@ colony run "task"          do a task beside the chat, on a branch of its own; en
     --model <name>         without it the one in Colony's settings, the newest Opus
 colony jobs                the tasks of this project
 colony tell <task> "..."   give a task in the cloud a message
-colony wait <task>         wait again for a task in the cloud
+colony again <task>        go on with a task that ended early, from where it stood
 colony stop <task>         end a task
-colony drop <task>         remove its branch, here and on GitHub
+colony drop <task>         remove its copy and its branch, here and on GitHub
 `
 
 func main() {
@@ -48,7 +47,7 @@ func main() {
 		var o options
 		var words []string
 		for i := 1; i < len(args); i++ {
-			to := map[string]*string{"--on": &o.on, "--login": &o.login, "--model": &o.model}[args[i]]
+			to := map[string]*string{"--on": &o.On, "--login": &o.Login, "--model": &o.Model}[args[i]]
 			if to != nil && i+1 < len(args) {
 				i++
 				*to = args[i]
@@ -66,33 +65,18 @@ func main() {
 		}
 		_, err := run(t, o, os.Stdout)
 		fail(err)
-	case "wait":
-		j := task()
-		if j.URL == "" || j.State != "left" {
-			fail(fmt.Errorf("%s is %s", j.ID, j.State))
-		}
-		defer hold(filepath.Join("jobs", j.ID+".lock"), syscall.LOCK_EX).Close()
-		j.State, j.Pid = "running", os.Getpid()
-		j.save()
-		err := j.wait(Login{Name: j.Login})
-		j.finish(err, os.Stdout)
-		fail(err)
+	case "again":
+		fail(task().do(os.Stdout))
 	case "tell":
 		fail(task().tell(text(2)))
 	case "stop":
-		j := task()
-		if j.State == "running" || j.State == "waiting" {
-			fail(syscall.Kill(j.Pid, syscall.SIGTERM))
-		}
-		if j.URL != "" {
-			fmt.Println("Colony no longer waits for it. The cloud session itself goes on until you end it: " + j.URL)
-		}
+		fail(task().stop(os.Stdout))
 	case "drop":
 		j := task()
 		if j.State == "running" || j.State == "waiting" {
 			fail(fmt.Errorf("it still runs"))
 		}
-		j.drop()
+		fail(j.drop())
 		j.forget()
 	case "jobs":
 		wd, _ := os.Getwd()
@@ -101,7 +85,7 @@ func main() {
 			if j.Repo != repo {
 				continue
 			}
-			fmt.Printf("%-8s %7s  %-8s %-12s %s  %s\n", j.State, j.took(), j.Where, j.Login, j.ID, j.URL)
+			fmt.Printf("%-8s %7v  %-8s %-12s %s  %s\n", j.State, j.took(), j.Where, j.Login, j.ID, j.URL)
 		}
 	case "where":
 		where(os.Stdout)
@@ -116,8 +100,10 @@ func main() {
 	case "_hello":
 		b, _ := json.Marshal(map[string]string{"systemMessage": os.Getenv("COLONY_HELLO")})
 		fmt.Println(string(b))
-	default:
+	case "help", "--help", "-h":
 		fmt.Print(help)
+	default:
+		fail(fmt.Errorf("there is no command %q\n\n%s", args[0], help))
 	}
 }
 
@@ -154,7 +140,7 @@ func open(args []string) error {
 	}
 	self, _ := os.Executable()
 	wd, _ := os.Getwd()
-	last := map[string]string{}
+	last := map[string]string{} // the login of the last chat in each folder
 	load("last.json", &last)
 	ls := logins(time.Hour)
 	on, _ := running()
@@ -169,39 +155,42 @@ func open(args []string) error {
 		return fmt.Errorf("no login has room now")
 	}
 	l := order[0]
-	last[wd] = l.Name
-	save("last.json", last)
+	locked(func() {
+		load("last.json", &last)
+		last[wd] = l.Name
+		save("last.json", last)
+	})
+	if repo, err := project(wd); err == nil {
+		if err := l.trust(repo); err != nil {
+			fmt.Fprintln(os.Stderr, err) // then Claude Code asks
+		}
+	}
 	again := exec.Command(self, "_usage") // so the next start has new numbers without waiting for them
 	again.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	again.Start()
 
-	allow := []string{}
-	for _, w := range []string{"run", "wait", "tell", "stop", "drop", "jobs", "where", "help"} {
-		allow = append(allow, "Bash("+self+" "+w+":*)")
-	}
-	settings, _ := json.Marshal(map[string]any{
-		"permissions": map[string]any{"allow": allow},
-		"hooks": map[string]any{"SessionStart": []any{map[string]any{"matcher": "startup",
-			"hooks": []any{map[string]any{"type": "command", "command": quote(self) + " _hello"}}}}},
-	})
+	settings, _ := json.Marshal(map[string]any{"hooks": map[string]any{"SessionStart": []any{map[string]any{"matcher": "startup",
+		"hooks": []any{map[string]any{"type": "command", "command": quote(self) + " _hello"}}}}}})
 	hello := fmt.Sprintf("Colony: login %s, %.0f%% of its five hours and %.0f%% of its week left. ", l.Name, l.Five, l.Week)
 	if !l.SignInEnd.IsZero() && time.Until(l.SignInEnd) < 3*24*time.Hour {
 		hello += "Its sign-in ends " + l.SignInEnd.Local().Format("Monday") + ": colony login " + l.Name + ". "
 	}
 	hello += "What do you want to work on today?"
-	if !slices.Contains(args, "--model") {
-		args = append([]string{"--model", config().Model}, args...)
+	for _, f := range [][]string{{"--model", config().Model}, {"--permission-mode", config().Mode}} {
+		if !slices.Contains(args, f[0]) {
+			args = append(f, args...)
+		}
 	}
 	full := []string{"claude", "--settings", string(settings), "--append-system-prompt", fmt.Sprintf(brief, self) + leftover(wd)}
 	return syscall.Exec(bin, append(full, args...), l.env("COLONY_HELLO="+hello))
 }
 
-// leftover names the tasks of this project that went on in the cloud after the chat was closed.
+// leftover names the tasks of this project that nobody waits for any more, because their chat was closed.
 func leftover(wd string) (s string) {
 	repo, _ := project(wd)
 	for _, j := range jobs() {
-		if j.State == "left" && j.URL != "" && j.Repo == repo && time.Since(j.Started) < 7*24*time.Hour {
-			s += fmt.Sprintf("\n- Nobody waits any more for the cloud task %s (%s). `wait %[1]s` in the background does.", j.ID, title(j.Task))
+		if j.State == "left" && j.Repo == repo && time.Since(j.Started) < 7*24*time.Hour {
+			s += fmt.Sprintf("\n- Nobody waits for the task %s any more (%s, %s). `again %[1]s` in the background goes on with it.", j.ID, j.Where, title(j.Task))
 		}
 	}
 	return s
@@ -210,13 +199,9 @@ func leftover(wd string) (s string) {
 func where(out io.Writer) {
 	ls, c := logins(2*time.Minute), config()
 	on, at := running()
-	first := rank(ls, on, time.Now())
+	now := time.Now()
+	sort.SliceStable(ls, func(a, b int) bool { return ls[a].room(on[ls[a].Name], now) > ls[b].room(on[ls[b].Name], now) })
 	for _, l := range ls {
-		if l.room(on[l.Name], time.Now()) == 0 {
-			first = append(first, l)
-		}
-	}
-	for _, l := range first {
 		fmt.Fprintf(out, "%v   %d running\n", l, on[l.Name])
 	}
 	for _, p := range append([]Place{here()}, c.Computers...) {
@@ -225,8 +210,5 @@ func where(out io.Writer) {
 		} else {
 			fmt.Fprintf(out, "%-12s does not answer\n", p.Name)
 		}
-	}
-	if runtime.GOOS == "windows" {
-		fmt.Fprintln(out, "Windows only works inside WSL")
 	}
 }

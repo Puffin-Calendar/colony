@@ -14,6 +14,7 @@ type Config struct {
 	Computers []Place `json:"computers,omitempty"`
 	Most      int     `json:"most"`  // tasks at the same time on one login
 	Model     string  `json:"model"` // the same on every login, whatever its own settings say
+	Mode      string  `json:"mode"`  // Claude Code's permission mode; deny rules hold in every mode
 }
 
 func config() (c Config) {
@@ -23,6 +24,9 @@ func config() (c Config) {
 	}
 	if c.Model == "" {
 		c.Model = "opus"
+	}
+	if c.Mode == "" {
+		c.Mode = "bypassPermissions"
 	}
 	return c
 }
@@ -43,15 +47,22 @@ func load(name string, v any) {
 	}
 }
 
-// save replaces a file in one step, so nobody ever reads half of it.
-func save(name string, v any) {
-	b, _ := json.MarshalIndent(v, "", " ")
-	p := home(name)
-	os.MkdirAll(filepath.Dir(p), 0o700)
-	t := p + "." + strconv.Itoa(os.Getpid())
-	if os.WriteFile(t, b, 0o600) == nil {
-		os.Rename(t, p)
+func save(name string, v any) error {
+	os.MkdirAll(filepath.Dir(home(name)), 0o700)
+	return replace(home(name), v)
+}
+
+// replace changes a file in one step, so nobody ever reads half of it.
+func replace(file string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
 	}
+	t := file + "." + strconv.Itoa(os.Getpid())
+	if err := os.WriteFile(t, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(t, file)
 }
 
 // locked lets one colony at a time read the usage and choose a login, so tasks started in the same moment spread out.

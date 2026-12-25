@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,7 +30,8 @@ type Usage struct {
 	Week      float64   `json:"week"` // percent left of the week
 	FiveReset time.Time `json:"five_reset"`
 	WeekReset time.Time `json:"week_reset"`
-	Read      time.Time `json:"read"`    // zero when it said nothing: not signed in
+	Read      time.Time `json:"read"`    // zero when it is not signed in
+	Asked     time.Time `json:"asked"`   // the last try, which may have failed
 	Refused   time.Time `json:"refused"` // it takes no work until then
 	SignInEnd time.Time `json:"signin_end"`
 }
@@ -119,11 +122,9 @@ func logins(max time.Duration) (ls []Login) {
 		var wait sync.WaitGroup
 		for i := range ls {
 			ls[i].Usage = known[ls[i].Name]
-			if time.Since(ls[i].Read) < max {
-				continue
+			if time.Since(ls[i].Asked) >= max {
+				wait.Go(ls[i].refresh)
 			}
-			wait.Add(1)
-			go func(l *Login) { defer wait.Done(); l.refresh() }(&ls[i])
 		}
 		wait.Wait()
 		for _, l := range ls {
@@ -135,14 +136,37 @@ func logins(max time.Duration) (ls []Login) {
 }
 
 func (l *Login) refresh() {
-	var who struct{ LoginExpiresAt time.Time }
-	json.Unmarshal(l.ask("auth", "status"), &who)
+	me := l.status()
 	u, ok := usage(string(l.ask("-p", "/usage")), time.Now())
-	if !ok {
+	if !ok { // offline or slow for a moment: the old numbers are better than none
+		u = l.Usage
+	}
+	if me.LoggedIn != nil && !*me.LoggedIn {
 		u.Read = time.Time{}
 	}
-	u.Refused, u.SignInEnd = l.Refused, who.LoginExpiresAt
+	u.Asked, u.Refused, u.SignInEnd = time.Now(), l.Refused, me.LoginExpiresAt
 	l.Usage = u
+}
+
+type status struct {
+	LoggedIn       *bool // nil when it did not answer
+	Email          string
+	LoginExpiresAt time.Time
+}
+
+func (l Login) status() (s status) {
+	json.Unmarshal(l.ask("auth", "status"), &s)
+	return s
+}
+
+func (s status) in() bool { return s.LoggedIn != nil && *s.LoggedIn }
+
+// there puts a login in front of a command on another computer, where its folder has the same name.
+func (l Login) there(p Place) string {
+	if p.At == "" || l.Dir == "" {
+		return ""
+	}
+	return `CLAUDE_CONFIG_DIR="$HOME/` + filepath.Base(l.Dir) + `" `
 }
 
 func (l Login) refuse(until time.Time) {
@@ -164,10 +188,10 @@ func (l Login) room(running int, now time.Time) float64 {
 		five = 100
 	}
 	days := 7.0
-	if now.After(l.WeekReset) {
-		week = 100
-	} else {
+	if now.Before(l.WeekReset) {
 		days = max(0.5, l.WeekReset.Sub(now).Hours()/24)
+	} else if !l.WeekReset.IsZero() {
+		week = 100
 	}
 	if l.Read.IsZero() || now.Before(l.Refused) || five <= keep || week <= keep {
 		return 0
@@ -188,24 +212,63 @@ func rank(ls []Login, running map[string]int, now time.Time) (out []Login) {
 	return out
 }
 
-// trusts says whether the person has told Claude Code on this login that they trust this project. Only they can.
-func (l Login) trusts(repo string) bool {
-	f := filepath.Join(l.Dir, ".claude.json")
-	if l.Dir == "" {
-		u, _ := os.UserHomeDir()
-		f = filepath.Join(u, ".claude.json")
+// trust tells Claude Code on this login that the person trusts a project, the way its page on permissions describes.
+// Otherwise each login asks once for each project, and the cloud does not start. Using Colony in a project says it.
+func (l Login) trust(project string) error {
+	u, _ := os.UserHomeDir()
+	f := filepath.Join(cmp.Or(l.Dir, u), ".claude.json")
+	if real, err := filepath.EvalSymlinks(f); err == nil {
+		f = real
 	}
-	var c struct {
-		Projects map[string]struct{ HasTrustDialogAccepted bool }
+	if all, err := trusting(f, project); project == u || err == nil && all == nil {
+		return nil
 	}
-	b, _ := os.ReadFile(f)
-	json.Unmarshal(b, &c)
-	return c.Projects[repo].HasTrustDialogAccepted
+	// Claude Code changes this file too. It takes this folder as the lock, and so do we.
+	for i := 0; os.Mkdir(f+".lock", 0o700) != nil; i++ {
+		if i == 50 {
+			return fmt.Errorf("%s is in use", f)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	defer os.Remove(f + ".lock")
+	all, err := trusting(f, project)
+	if err != nil || all == nil {
+		return err
+	}
+	return replace(f, all)
+}
+
+// trusting is Claude Code's file as it should be to trust a project, or nothing when it already does.
+func trusting(file, project string) (map[string]any, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	all := map[string]any{}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber() // so that no number changes on the way through
+	if err := d.Decode(&all); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	inside := func(m map[string]any, key string) map[string]any {
+		in, ok := m[key].(map[string]any)
+		if !ok {
+			in = map[string]any{}
+			m[key] = in
+		}
+		return in
+	}
+	p := inside(inside(all, "projects"), project)
+	if p["hasTrustDialogAccepted"] == true {
+		return nil, nil
+	}
+	p["hasTrustDialogAccepted"] = true
+	return all, nil
 }
 
 func (l Login) String() string {
 	if l.Read.IsZero() {
-		return fmt.Sprintf("%-12s not signed in: colony login %s", l.Name, l.Name)
+		return fmt.Sprintf("%-12s not signed in, or it has not answered yet: colony login %s", l.Name, l.Name)
 	}
 	s := fmt.Sprintf("%-12s five hours %3.0f%% left, new at %s   week %3.0f%% left, new %s", l.Name,
 		l.Five, l.FiveReset.Local().Format("15:04"), l.Week, l.WeekReset.Local().Format("Mon 15:04"))

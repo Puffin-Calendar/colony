@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,16 +37,6 @@ func attached(env []string, dir, name string, args ...string) error {
 	return c.Run()
 }
 
-type person struct {
-	LoggedIn bool
-	Email    string
-}
-
-func (l Login) who() (p person) {
-	json.Unmarshal(l.ask("auth", "status"), &p)
-	return p
-}
-
 // setup asks for what Colony cannot know. Everything it asks can be answered with Enter.
 func setup() error {
 	if i, err := os.Stdin.Stat(); err != nil || i.Mode()&os.ModeCharDevice == 0 {
@@ -53,17 +44,16 @@ func setup() error {
 	}
 	c := config()
 	all := folders()
-	in := make([]person, len(all))
+	in := make([]status, len(all))
 	var wait sync.WaitGroup
 	for i, l := range all {
-		wait.Add(1)
-		go func() { defer wait.Done(); in[i] = l.who() }()
+		wait.Go(func() { in[i] = l.status() })
 	}
 	wait.Wait()
 	fmt.Println("\nLogins of Claude Code on this computer:")
 	var signed []Login
 	for i, l := range all {
-		if in[i].LoggedIn {
+		if in[i].in() {
 			signed = append(signed, l)
 			fmt.Printf("  %d  %-14s %s\n", len(signed), l.Name, in[i].Email)
 		}
@@ -95,14 +85,12 @@ func setup() error {
 			fmt.Println(err)
 		}
 	}
+	fmt.Printf("\nClaude Code will not ask before it does something (%q in %s), and it trusts each project in which you use Colony.\n",
+		c.Mode, home("config.json"))
 	wd, _ := os.Getwd()
-	repo, err := project(wd)
-	if err != nil {
-		fmt.Println("\nDone. In the folder of a project, `colony` opens a chat.")
+	if _, err := project(wd); err != nil {
+		fmt.Println("Done. In the folder of a project, `colony` opens a chat.")
 		return nil
-	}
-	if github(repo) {
-		trust(repo)
 	}
 	if yes("\nDo one tiny task in every place now, to see that all works? It takes a minute or two.") {
 		return check()
@@ -145,20 +133,20 @@ func signIn(n string) error {
 	return nil
 }
 
-// trust lets the person answer Claude Code's question whether they trust this project, once on each login. The cloud
-// does not start without it. Colony never answers for them.
-func trust(repo string) {
-	for _, l := range config().Logins {
-		if !l.trusts(repo) {
-			fmt.Printf("\nLogin %s does not know this project yet. Claude Code asks you whether you trust it:\n", l.Name)
-			attached(l.env(), repo, "claude", "--bg", "--exec", "true") // it asks, then does nothing and calls no model
-		}
+// nameOf shortens me@studio.local to studio, unless that already means something else.
+func nameOf(at string, others []Place) string {
+	host := at[strings.LastIndex(at, "@")+1:]
+	n, _, _ := strings.Cut(host, ".")
+	taken := func(p Place) bool { return p.Name == n && p.At != at }
+	if net.ParseIP(host) != nil || n == "here" || n == "cloud" || slices.ContainsFunc(others, taken) {
+		return at
 	}
+	return n
 }
 
 // addComputer prepares another computer over ssh: Claude Code, and each login once.
 func addComputer(at string) error {
-	p := Place{At: at, Name: strings.Split(at[strings.LastIndex(at, "@")+1:], ".")[0]}
+	p := Place{At: at, Name: nameOf(at, config().Computers)}
 	if _, err := p.sh("true"); err != nil {
 		fmt.Printf("ssh does not get in yet: %v\nOn that computer ssh must be on (on a Mac: System Settings, General, Sharing, Remote Login).\n", err)
 		if !yes("Let this computer in with your key now? It asks for your password there once.") {
@@ -185,17 +173,12 @@ func addComputer(at string) error {
 		}
 	}
 	for _, l := range config().Logins {
-		set := ""
-		if l.Dir != "" {
-			set = `CLAUDE_CONFIG_DIR="$HOME/` + filepath.Base(l.Dir) + `" `
-		}
-		var w person
-		s, _ := p.sh(set + "claude auth status")
-		if json.Unmarshal([]byte(s), &w); w.LoggedIn {
+		var there status
+		if s, _ := p.sh(l.there(p) + "claude auth status"); json.Unmarshal([]byte(s), &there) == nil && there.in() {
 			continue
 		}
 		fmt.Printf("\nSign in to %s on %s:\n", l.Name, p.Name)
-		if err := attached(os.Environ(), "", "ssh", "-t", at, path+set+"claude auth login"); err != nil {
+		if err := attached(os.Environ(), "", "ssh", "-t", at, path+l.there(p)+"claude auth login"); err != nil {
 			return fmt.Errorf("the sign-in there did not work: %v", err)
 		}
 	}
@@ -216,33 +199,34 @@ func check() error {
 	if len(c.Logins) == 0 {
 		return fmt.Errorf("Colony knows no login yet: colony setup")
 	}
-	tests := []options{{on: "here"}}
+	tests := []options{{On: "here"}}
 	for _, p := range c.Computers {
-		tests = append(tests, options{on: p.Name})
+		tests = append(tests, options{On: p.Name})
 	}
 	if github(repo) {
 		for _, l := range c.Logins {
-			tests = append(tests, options{on: "cloud", login: l.Name})
+			tests = append(tests, options{On: "cloud", Login: l.Name})
 		}
 	}
 	var wait sync.WaitGroup
+	var one sync.Mutex
 	bad := 0
 	for _, o := range tests {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
+		wait.Go(func() {
 			begin := time.Now()
 			j, err := run("Say in one short line what this project is. Change no file.", o, io.Discard)
-			locked(func() {
-				if err != nil {
-					bad++
-					fmt.Printf("NO   %-8s %-12s %v\n", o.on, o.login, err)
-				} else {
-					fmt.Printf("ok   %-8s %-12s %3.0f s   %s\n", o.on, j.Login, time.Since(begin).Seconds(), title(j.Answer))
-					j.forget()
-				}
-			})
-		}()
+			one.Lock()
+			defer one.Unlock()
+			if err != nil {
+				bad++
+				fmt.Printf("NO   %-8s %-12s %v\n", o.On, o.Login, err)
+			} else {
+				fmt.Printf("ok   %-8s %-12s %3.0f s   %s\n", o.On, j.Login, time.Since(begin).Seconds(), title(j.Answer))
+			}
+			if j != nil && j.drop() == nil {
+				j.forget()
+			}
+		})
 	}
 	wait.Wait()
 	if bad > 0 {

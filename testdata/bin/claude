@@ -1,19 +1,28 @@
 #!/bin/sh
-# Stands in for Claude Code in the tests. What a login does is decided by files in its folder.
+# Stands in for Claude Code in the tests. What a login does is decided by files in its folder, and what a task does by
+# words in it.
+[ -z "$ANTHROPIC_API_KEY" ] || { echo "this would bill an API account" >&2; exit 1; }
 d=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 case "$*" in
-"auth status") echo '{"loggedIn":true,"email":"a@b.c","loginExpiresAt":"2030-01-02T03:04:05Z"}' ;;
+"auth status")
+	[ -e "$d/out" ] && echo '{"loggedIn":false}' && exit 1
+	echo '{"loggedIn":true,"email":"a@b.c","loginExpiresAt":"2030-01-02T03:04:05Z"}'
+	;;
 "-p /usage") cat "$d/usage" ;;
+"--settings "*) printf '%s\n' "login $(basename "$d")" "$COLONY_HELLO" "$@" ;;
 "--model opus --cloud "*)
 	shift 2
-	if [ -e "$d/untrusted" ]; then echo "Trust this folder?"; sleep 60; exit; fi
+	grep -q '"hasTrustDialogAccepted": true' "$d/.claude.json" || { echo "Trust this folder?"; sleep 60; exit; }
+	[ -e "$d/closed" ] && echo "the cloud is closed" && exit 1
 	branch=$(echo "$2" | sed -n 's/.*git checkout \([^`]*\)`.*/\1/p')
+	head -c 600 /dev/zero | tr '\0' .
 	echo "View: https://claude.ai/code/session_$(basename "$d" | tr -cd a-z)?from=cli"
 	trap '' HUP # what follows goes on after the terminal has closed, like the cloud
 	(
 		w=$(mktemp -d) && git clone -q -b "$branch" "$FAKE_GITHUB" "$w" 2>/dev/null && cd "$w" || exit
 		git config user.name cloud; git config user.email c@l
-		echo "$branch" >> cloud.txt; git add .; git commit -qm step; git push -q origin "$branch"
+		echo "$branch" >> cloud.txt; git add .
+		[ -e "$d/one" ] || { git commit -qm step; git push -q origin "$branch"; }
 		[ -e "$d/dies" ] && printf 'Current session: 100%% used · resets Dec 25 at 12am (UTC)\nCurrent week (all models): 49%% used · resets Dec 26 at 2am (UTC)\n' > "$d/usage" && exit
 		git commit -q --allow-empty -m "Colony-Done
 
@@ -21,17 +30,24 @@ the cloud did it"
 		git push -q origin "$branch"
 	) >/dev/null 2>&1 &
 	;;
-"-p --output-format stream-json"*)
+"-p --output-format stream-json --verbose --permission-mode bypassPermissions --model opus")
 	cat > "$TMPDIR/order"
-	echo "$(basename "$d")" >> who.txt
+	asked() { grep -q "$1" "$TMPDIR/order"; }
+	basename "$d" >> who.txt
 	if [ -e "$d/limit" ]; then
+		sleep "${FAKE_WORK:-0}"
 		echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":4000000000}}'
 		echo '{"type":"result","is_error":true,"result":"limit reached"}'
 		exit 1
 	fi
 	sleep "${FAKE_WORK:-0}"
-	grep -q "had to stop" "$TMPDIR/order" && echo again >> who.txt
-	grep -q "Change no file" "$TMPDIR/order" && rm who.txt
+	asked "had to stop" && echo again >> who.txt
+	asked "Change no file" && rm who.txt
+	asked "List the packages" && ls -d node_modules web/node_modules .venv > packages.txt 2>/dev/null
+	asked "Leave the branch" && git checkout -q --detach && git add . && git commit -qnm away
+	asked "Make a branch" && git checkout -q -b fix/thing && git add . && git commit -qnm away
+	asked "Change both" && git add . && git commit -qnm one && git checkout -q --detach HEAD~1 && echo x > x && git add . && git commit -qnm two
+	asked "Break git" && ! asked "had to stop" && touch "$(git rev-parse --git-path index.lock)"
 	echo '{"type":"result","is_error":false,"result":"did it"}'
 	;;
 *) echo "the stand-in does not know: $*" >&2; exit 1 ;;
