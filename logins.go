@@ -24,7 +24,6 @@ type Login struct {
 	Usage `json:"-"`
 }
 
-// Usage is what Claude Code says about a login.
 type Usage struct {
 	Five      float64   `json:"five"` // percent left of the five hours
 	Week      float64   `json:"week"` // percent left of the week

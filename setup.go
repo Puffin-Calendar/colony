@@ -30,7 +30,6 @@ func yes(q string) bool {
 	return s == "" || strings.HasPrefix(s, "y")
 }
 
-// attached runs a program that talks with the person itself.
 func attached(env []string, dir, name string, args ...string) error {
 	c := exec.Command(name, args...)
 	c.Env, c.Dir, c.Stdin, c.Stdout, c.Stderr = env, dir, os.Stdin, os.Stdout, os.Stderr
@@ -111,7 +110,6 @@ func choose(all []Login, answer string) []Login {
 	return out
 }
 
-// signIn opens the sign-in page of Claude Code for a login, new or known, and lets Colony use it.
 func signIn(n string) error {
 	if !regexp.MustCompile(`^[a-z0-9-]+$`).MatchString(n) {
 		return fmt.Errorf("a name has small letters, digits and -")

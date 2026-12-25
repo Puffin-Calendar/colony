@@ -22,7 +22,6 @@ import (
 	"time"
 )
 
-// Job is one task that runs beside the chat, on a branch of its own.
 type Job struct {
 	ID, Task, Repo, Branch, Base string
 	Asked                        options
@@ -64,7 +63,6 @@ func find(id string) (*Job, error) {
 	return nil, fmt.Errorf("no task is called %q; `colony jobs` lists them", id)
 }
 
-// running counts the tasks on each login and on each place.
 func running() (login, place map[string]int) {
 	login, place = map[string]int{}, map[string]int{}
 	for _, j := range jobs() {
@@ -91,7 +89,6 @@ func title(task string) string {
 	return t
 }
 
-// run gives a new task to a login and a place, and says what came out.
 func run(task string, asked options, out io.Writer) (*Job, error) {
 	wd, _ := os.Getwd()
 	repo, err := project(wd)
@@ -236,7 +233,6 @@ func named(n string, others []Place) (Place, error) {
 	return Place{}, fmt.Errorf("there is no computer called %q; `colony where` shows them", n)
 }
 
-// finish writes down how a task ended and says what came out.
 func (j *Job) finish(err error, out io.Writer) {
 	j.Ended, j.State = time.Now(), "done"
 	if err != nil {
@@ -291,7 +287,6 @@ func (j *Job) drop() error {
 	return err
 }
 
-// stop ends a task that somebody waits for.
 func (j *Job) stop(out io.Writer) error {
 	if j.State != "running" && j.State != "waiting" {
 		return fmt.Errorf("%s is %s", j.ID, j.State)
@@ -311,7 +306,6 @@ func (j *Job) stop(out io.Writer) error {
 	return nil
 }
 
-// forget removes what Colony wrote down about a task.
 func (j *Job) forget() {
 	files, _ := filepath.Glob(home("jobs", j.ID+".*"))
 	for _, f := range files {
@@ -529,7 +523,6 @@ func (l Login) empty() bool {
 	return false
 }
 
-// tell gives a running cloud session a message.
 func (j *Job) tell(text string) error {
 	for _, l := range config().Logins {
 		if l.Name == j.Login && j.URL != "" {
@@ -544,7 +537,6 @@ func (j *Job) tell(text string) error {
 
 var codes = regexp.MustCompile("\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)|\x1b[\\[(][0-9;?<>=]*[a-zA-Z]|[\x00-\x08\x0e-\x1f]")
 
-// short is a program's output on one line, without colours.
 func short(s string) string {
 	s = strings.Join(strings.Fields(codes.ReplaceAllString(s, " ")), " ")
 	if r := []rune(s); len(r) > 500 {

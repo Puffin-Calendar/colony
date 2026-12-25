@@ -7,13 +7,15 @@ Colony itself uses no AI. It picks the login and the place by fixed rules, and C
 
 ## Start
 
-    go build -o ~/.local/bin/colony .
+    go install github.com/Puffin-Calendar/colony@latest
     colony
+
+Go puts the program in `~/go/bin`; add that folder to your `PATH` when the shell does not find `colony`.
 
 The first time it asks which logins it may use, whether you want to add one or another computer, and does one tiny task
 in every place to show that all works. `colony setup` asks again, `colony help` lists all commands.
 
-You need Claude Code, git, and Go to build it. It runs on macOS and Linux; on Windows only inside WSL.
+You need Claude Code, git, and Go 1.26 or newer to install it. It runs on macOS and Linux; on Windows only inside WSL.
 
 ## What happens when you ask for something
 
@@ -49,3 +51,12 @@ cloud it starts `claude --cloud`; the last commit on the branch, named `Colony-D
 Tried for real on 24 and 25 December 2026: three logins at once on one Mac and in the cloud, messages to a running cloud
 task, a chat that hands out tasks and merges them, a task that was stopped and went on. Tried only with stand-ins
 (`go test`): another computer over ssh, and a login that runs out in the middle.
+
+## Change it
+
+`go vet . && go test -race .` runs the tests. They use stand-ins for `claude` and `ssh` in `testdata/bin`, so they need no
+login and cost nothing.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Colony is not made by Anthropic.

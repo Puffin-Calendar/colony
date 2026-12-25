@@ -36,7 +36,6 @@ func quote(args ...string) string {
 	return strings.Join(q, " ")
 }
 
-// command prepares a line of shell on this place.
 func (p Place) command(ctx context.Context, line string) *exec.Cmd {
 	c := exec.CommandContext(ctx, "sh", "-c", line)
 	if p.At != "" {

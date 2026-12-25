@@ -8,7 +8,6 @@ import (
 	"syscall"
 )
 
-// Config is what setup writes down.
 type Config struct {
 	Logins    []Login `json:"logins"`
 	Computers []Place `json:"computers,omitempty"`

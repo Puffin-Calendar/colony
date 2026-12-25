@@ -101,7 +101,6 @@ func main() {
 	}
 }
 
-// request reads what follows `colony run`: the options and the words of the task.
 func request(args []string) (o options, task string, err error) {
 	var words []string
 	for i := 0; i < len(args); i++ {
