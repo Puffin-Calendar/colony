@@ -479,7 +479,7 @@ func (l Login) terminal(dir, model, text string) string {
 	return codes.ReplaceAllString(said, " ")
 }
 
-var patience, look, fresh = time.Hour, 5 * time.Second, time.Minute
+var patience, look, fresh = 2 * time.Hour, 5 * time.Second, time.Minute
 
 // wait looks at the branch on GitHub every few seconds until the last commit says that all is done.
 func (j *Job) wait(l Login) error {
