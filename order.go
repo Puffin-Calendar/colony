@@ -119,8 +119,8 @@ var beat, quiet = 10 * time.Minute, 25 * time.Minute
 func (c Computer) awake() bool { return time.Since(c.Heard) < quiet }
 
 // orders fetches what the computers of a project say to each other.
-func orders(repo string) error {
-	return fetch(repo, "orders", "--prune", "+"+tasks+"*:"+tasks+"*", "+"+helpers+"*:"+helpers+"*")
+func orders(repo string, old time.Duration) error {
+	return fetch(repo, "orders", old, "--prune", "+"+tasks+"*:"+tasks+"*", "+"+helpers+"*:"+helpers+"*")
 }
 
 // computers are those that do tasks for this project.
@@ -128,7 +128,7 @@ func computers(repo string) (all []Computer, err error) {
 	if address(repo) == "" {
 		return nil, errNoRemote
 	}
-	if err := orders(repo); err != nil {
+	if err := orders(repo, 0); err != nil {
 		return nil, err
 	}
 	list, err := git(repo, "for-each-ref", "--format=%(refname:lstrip=3) %(committerdate:unix) %(subject)", helpers)
@@ -169,7 +169,7 @@ func (j *Job) send(do, text string) error {
 func (j *Job) follow(out io.Writer) error {
 	signs, since, gone, hint := "", time.Now(), 0, time.Now().Add(time.Minute)
 	for ; ; time.Sleep(look) {
-		orders(j.Repo)
+		orders(j.Repo, look)
 		at, done, err := j.came()
 		if done {
 			j.over()

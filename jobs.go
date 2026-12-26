@@ -565,7 +565,7 @@ func (j *Job) wait(l Login) error {
 // came looks whether the last commit on the task's branch says that all is done. Then it brings the work home.
 func (j *Job) came() (at string, done bool, err error) {
 	branch := "refs/remotes/origin/" + j.Branch
-	fetch(j.Repo, "work", "+refs/heads/colony/*:refs/remotes/origin/colony/*")
+	fetch(j.Repo, "work", look, "+refs/heads/colony/*:refs/remotes/origin/colony/*")
 	if at, err = git(j.Repo, "rev-parse", "-q", "--verify", branch); err != nil {
 		return "", false, nil // nothing yet
 	}

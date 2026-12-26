@@ -127,6 +127,7 @@ func TestOtherComputer(t *testing.T) {
 	}
 	s.off()
 	s.colony("lend", "off").Run()
+	look = time.Minute // who asks gets what is true now, not what the tasks fetched a moment ago
 	if all, _ := computers(repo); len(all) != 0 {
 		t.Error("it does no more tasks, but is still there:", all)
 	}

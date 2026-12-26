@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,17 +63,32 @@ func push(repo string, args ...string) error {
 	return err
 }
 
-// fetch gets refs for all tasks of a project together: who comes while another one fetches waits, and uses what that one
-// brought. FETCH_HEAD stays as it is, as a `git pull` of the person may be about to read it.
-func fetch(repo, what string, refs ...string) error {
+// fetch gets refs, unless a fetch that began at most `old` before we asked has got them: the tasks of a project look every
+// few seconds, and one fetch is enough for all. FETCH_HEAD stays as it is, as a `git pull` of the person may be about to
+// read it.
+func fetch(repo, what string, old time.Duration, refs ...string) (err error) {
+	since := time.Now().Add(-old)
 	if l := hold("fetch-"+what+strings.ReplaceAll(repo, "/", "-"), syscall.LOCK_EX); l != nil {
 		defer l.Close()
-		if s, err := l.Stat(); err == nil && s.Size() > 0 && time.Since(s.ModTime()) < look {
+		began := time.Now()
+		last, _ := io.ReadAll(l) // a dot, and what went wrong
+		if s, err := l.Stat(); err == nil && len(last) > 0 && s.ModTime().After(since) {
+			if len(last) > 1 {
+				return errors.New(string(last[1:]))
+			}
 			return nil
 		}
-		defer l.WriteAt([]byte("."), 0) // now is when it was fetched, also when that failed
+		defer func() {
+			said := "."
+			if err != nil {
+				said += err.Error()
+			}
+			l.Truncate(0)
+			l.WriteAt([]byte(said), 0)
+			os.Chtimes(l.Name(), began, began)
+		}()
 	}
-	_, err := git(repo, append([]string{"fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin"}, refs...)...)
+	_, err = git(repo, append([]string{"fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin"}, refs...)...)
 	return err
 }
 
