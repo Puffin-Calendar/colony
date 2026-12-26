@@ -331,7 +331,7 @@ func (l Lend) start(j *Job, o order) {
 	if j == nil {
 		j = &Job{ID: o.ID, Task: o.Text, Repo: l.Dir, Branch: "colony/" + o.ID, Base: o.Base, Where: "here", Started: time.Now()}
 	}
-	j.Asked, j.Order = options{Login: o.Login, Model: o.Model}, o.ref()
+	j.Asked, j.Order = options{Login: o.Login, Model: o.Model, Once: o.Once}, o.ref()
 	j.save()
 	if _, err := git(l.Dir, "config", "user.email"); err != nil { // git here does not know the person yet
 		git(l.Dir, "config", "user.name", o.Name)

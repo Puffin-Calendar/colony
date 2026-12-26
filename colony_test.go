@@ -436,36 +436,39 @@ func TestCloudStuck(t *testing.T) {
 	}
 }
 
-// What a session does after it was given up is nobody's rubbish.
+// What a session does after it was given up is nobody's rubbish, whatever became of the last branch.
 func TestCloudLate(t *testing.T) {
 	_, dir := world(t, "a")
 	fast(t)
 	patience = 4 * time.Second
-	put(dir("a"), "stuck", "")
-	j, _ := must(t, "Add a line", options{})
-	first := strings.TrimSuffix(j.Branch, "-2")
-	sh := exec.Command("sh", "-ec", `
-		git fetch -q origin; git checkout -q --detach origin/"$1"
-		git commit -q --no-verify --allow-empty -m "Still here"; git push -q --no-verify origin HEAD:refs/heads/"$1"`, "sh", first)
-	if out, err := sh.CombinedOutput(); err != nil {
-		t.Fatal(string(out))
+	sh := func(line, branch string) {
+		t.Helper()
+		if out, err := exec.Command("sh", "-ec", line, "sh", branch).CombinedOutput(); err != nil {
+			t.Fatal(string(out))
+		}
 	}
-	if s := j.late(); s != "" {
-		t.Error("there is nothing in it:", s)
-	}
-	sh = exec.Command("sh", "-ec", `
-		echo late > late.txt; git add .; git commit -q --no-verify -m late; git push -q --no-verify origin HEAD:refs/heads/"$1"; git checkout -q main`, "sh", first)
-	if out, err := sh.CombinedOutput(); err != nil {
-		t.Fatal(string(out))
-	}
-	if err := j.drop(); err == nil || !strings.Contains(err.Error(), first) || !strings.Contains(onGitHub(j), "heads/"+first+"\n") {
-		t.Error("work is gone, or nobody hears of it:", err, onGitHub(j))
-	}
-	if err := push(j.Repo, "origin", "--delete", first); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.drop(); err != nil || onGitHub(j) != "" {
-		t.Error("now it may go:", err, onGitHub(j))
+	const gone = `git -C "$FAKE_GITHUB" update-ref -d refs/heads/"$1"` // as when somebody deletes a branch on the page
+	for _, merged := range []bool{false, true} {
+		put(dir("a"), "stuck", "")
+		j, _ := must(t, "Add a line", options{})
+		first := strings.TrimSuffix(j.Branch, "-2")
+		sh(`git fetch -q origin; git checkout -q --detach origin/"$1"
+			git commit -q --no-verify --allow-empty -m "Still here"; git push -q --no-verify origin HEAD:refs/heads/"$1"`, first)
+		if s, err := j.late(); s != "" || err != nil {
+			t.Error("there is nothing in it:", s, err)
+		}
+		sh(`echo late > late.txt; git add .; git commit -q --no-verify -m late
+			git push -q --no-verify origin HEAD:refs/heads/"$1"; git checkout -q main`, first)
+		if merged {
+			sh(gone+`; git fetch -q --prune origin; git branch -q -D "$1"`, j.Branch)
+		}
+		if err := j.drop(); err == nil || !strings.Contains(err.Error(), first) || !strings.Contains(onGitHub(j), "heads/"+first) {
+			t.Error("work is gone, or nobody hears of it:", err, onGitHub(j))
+		}
+		sh(gone, first)
+		if err := j.drop(); err != nil || onGitHub(j) != "" {
+			t.Error("now it may go:", err, onGitHub(j))
+		}
 	}
 }
 
@@ -480,6 +483,24 @@ func TestCloudRests(t *testing.T) {
 	})
 	if j, out := must(t, "Add a line", options{}); strings.HasSuffix(j.Branch, "-2") || strings.Count(out, "runs (") != 1 {
 		t.Error("the first session should have ended it:", j, out)
+	}
+
+	logins(0)
+	put(dir("a"), "rests", uses(100, 49, time.Hour))
+	j, err := run("Add a line", options{Once: true}, new(bytes.Buffer))
+	if err == nil || !strings.Contains(err.Error(), "nothing left") {
+		t.Error("a check should say it now:", err)
+	}
+	os.Remove(filepath.Join(dir("a"), "rests"))
+
+	// Its session ended after all, while the task was on its way to the next login.
+	until(t, "the end is on GitHub", func() bool {
+		j.tell("go on")
+		_, done, _ := j.came()
+		return done
+	})
+	if err := j.cloud(Login{Name: "a", Dir: dir("a")}, new(bytes.Buffer)); err != nil || strings.HasSuffix(j.Branch, "-2") || j.Answer == "" {
+		t.Error("the work was there already:", j, err)
 	}
 }
 

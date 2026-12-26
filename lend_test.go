@@ -92,6 +92,17 @@ func until(t *testing.T, what string, done func() bool) {
 	t.Error("it did not come to this:", what)
 }
 
+// A check says at once what is wrong, there too.
+func TestOnce(t *testing.T) {
+	world(t, "a")
+	s := other(t)
+	put(filepath.Join(s.home, ".claude"), "limit", fmt.Sprint(time.Now().Add(time.Hour).Unix()))
+	begin := time.Now()
+	if _, err := run("Look", options{On: "studio", Once: true}, new(bytes.Buffer)); err == nil || time.Since(begin) > 30*time.Second {
+		t.Error("it waited there for the limit to end:", err)
+	}
+}
+
 func TestOtherComputer(t *testing.T) {
 	repo, _ := world(t, "a")
 	s := other(t)

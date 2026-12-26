@@ -323,7 +323,9 @@ func (j *Job) drop() error {
 		}
 	}
 	if j.Where == "cloud" {
-		if late := j.late(); late != "" {
+		if late, err := j.late(); err != nil {
+			return err
+		} else if late != "" {
 			return fmt.Errorf("a session that was given up has gone on after all: its work is on GitHub in %s. "+
 				"Look at it, and when nobody needs it: git push origin --delete %[1]s", late)
 		}
@@ -345,16 +347,23 @@ func (j *Job) drop() error {
 }
 
 // late names the branch of an earlier session of a cloud task that holds work which the last one does not have.
-func (j *Job) late() string {
-	fetch(j.Repo, "work", 0, work)
-	last := "origin/" + j.Branch
-	all, _ := git(j.Repo, "for-each-ref", "--format=%(refname:lstrip=3)", "--no-merged", last, "refs/remotes/origin/colony/"+j.ID, "refs/remotes/origin/colony/"+j.ID+"-2*")
-	for _, b := range strings.Fields(all) {
-		if _, err := git(j.Repo, "diff", "--quiet", last+"...origin/"+b); err != nil {
-			return b
+func (j *Job) late() (string, error) {
+	if err := fetch(j.Repo, "work", 0, "--prune", work); err != nil {
+		return "", err
+	}
+	last := "refs/heads/" + j.Branch
+	for _, other := range []string{"refs/remotes/origin/" + j.Branch, j.Base} { // merged and gone, here or on GitHub too
+		if _, err := git(j.Repo, "rev-parse", "-q", "--verify", last); err != nil {
+			last = other
 		}
 	}
-	return ""
+	all, err := git(j.Repo, "for-each-ref", "--format=%(refname:lstrip=3)", "--no-merged", last, "refs/remotes/origin/colony/"+j.ID, "refs/remotes/origin/colony/"+j.ID+"-2*")
+	for _, b := range strings.Fields(all) {
+		if _, err := git(j.Repo, "diff", "--quiet", last+"...origin/"+b); err != nil {
+			return b, nil
+		}
+	}
+	return "", err
 }
 
 func (j *Job) stop(out io.Writer) error {
@@ -594,13 +603,13 @@ var patience, silence, look, fresh = 2 * time.Hour, 10 * time.Minute, 5 * time.S
 // and one more every half hour: it may have stood still at a limit that is over. A session that stays quiet for too
 // long waits for an answer that nobody gives, and a new one goes on from what it has pushed.
 func (j *Job) wait(l Login) error {
-	last, since, asked, told := "", time.Now(), time.Now(), time.Time{}
+	last, since, asked, told, rests := "", time.Now(), time.Now(), time.Time{}, 0
 	for ; ; time.Sleep(look) {
 		at, done, err := j.came()
 		if done {
 			return err
 		} else if at != last {
-			last, since, told = at, time.Now(), time.Time{}
+			last, since, told, rests = at, time.Now(), time.Time{}, 0
 		}
 		if time.Since(since) > silence && time.Since(told) > patience/4 {
 			told = time.Now()
@@ -612,10 +621,12 @@ func (j *Job) wait(l Login) error {
 		}
 		if time.Since(asked) > patience/4 && time.Since(since) > patience/4 {
 			if asked = time.Now(); l.empty() {
-				if !j.alone(l) {
+				if j.Asked.Once || !j.alone(l) {
 					return elsewhere{why: "has nothing left, so its cloud session stands still", limit: true}
 				}
-				since = asked // the message that comes after the limit wakes it
+				if rests++; rests <= 10 { // half hours, which are one window; the message that comes after it wakes the session
+					since = asked
+				}
 			}
 		}
 	}

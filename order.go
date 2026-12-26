@@ -28,6 +28,7 @@ type order struct {
 	Text    string
 
 	Base, Model, Login, Name, Email string `json:",omitempty"` // only to run
+	Once                            bool   `json:",omitempty"`
 }
 
 const (
@@ -146,7 +147,7 @@ func (j *Job) send(do, text string) error {
 	o := order{Project: plain(address(j.Repo)), For: j.Where, ID: j.ID, N: time.Now().UnixMilli(), Do: do, Text: text}
 	var from []string
 	if do == "run" {
-		o.Base, o.Model, o.Login = j.Base, j.model(), j.Asked.Login
+		o.Base, o.Model, o.Login, o.Once = j.Base, j.model(), j.Asked.Login, j.Asked.Once
 		o.Name, _ = git(j.Repo, "config", "user.name")
 		o.Email, _ = git(j.Repo, "config", "user.email")
 		from = []string{j.Base} // so the push brings along what the task starts from
