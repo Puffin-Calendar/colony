@@ -10,6 +10,7 @@ case "$*" in
 	;;
 "auth login") mkdir -p "$d"; rm -f "$d/out"; echo "Signed in." ;;
 "-p /usage") cat "$d/usage" ;;
+"-p "*" --cloud session_"*" --output-format json") echo "$2" >> "$d/told"; echo '{"ok":true}' ;;
 "--settings "*) printf '%s\n' "login $(basename "$d")" "$COLONY_HELLO" "$@" ;;
 "--model opus --cloud="*)
 	shift 2
@@ -25,6 +26,7 @@ case "$*" in
 		echo "$branch" >> cloud.txt; git add .
 		[ -e "$d/one" ] || { git commit -qm step; git push -q origin "$branch"; }
 		[ -e "$d/dies" ] && printf 'Current session: 100%% used · resets Dec 25 at 12am (UTC)\nCurrent week (all models): 49%% used · resets Dec 26 at 2am (UTC)\n' > "$d/usage" && exit
+		while [ -e "$d/forgets" ] && ! grep -q "$branch" "$d/told"; do sleep 0.2; done
 		git commit -q --allow-empty -m "Colony-Done
 
 the cloud did it"

@@ -271,9 +271,9 @@ func TestAllRunOut(t *testing.T) {
 }
 
 func fast(t *testing.T) {
-	a, b, c := look, patience, fresh
-	look, patience, fresh = 200*time.Millisecond, 8*time.Second, 0
-	t.Cleanup(func() { look, patience, fresh = a, b, c })
+	a, b, c, d := look, patience, silence, fresh
+	look, patience, silence, fresh = 200*time.Millisecond, 8*time.Second, time.Second, 0
+	t.Cleanup(func() { look, patience, silence, fresh = a, b, c, d })
 }
 
 func onGitHub(j *Job) string {
@@ -312,6 +312,19 @@ func TestCloud(t *testing.T) {
 	put(dir("c"), "one", "")
 	if j, _ = must(t, "Add a line", options{Login: "c"}); show(t, j, "cloud.txt") != j.Branch {
 		t.Error("the work was in the last commit, and is gone")
+	}
+}
+
+func TestCloudForgets(t *testing.T) {
+	_, dir := world(t, "a")
+	fast(t)
+	put(dir("a"), "forgets", "")
+	if j, _ := must(t, "Add a line", options{}); j.Answer != "the cloud did it" {
+		t.Error(j)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir("a"), "told"))
+	if s := string(b); strings.Count(s, "\n") != 1 || !strings.Contains(s, mark) {
+		t.Errorf("one message should ask for the end, not %q", s)
 	}
 }
 

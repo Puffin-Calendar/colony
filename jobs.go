@@ -475,7 +475,9 @@ func (j *Job) cloud(l Login, out io.Writer) error {
 	}
 	text := fmt.Sprintf(assignment, j.Task, branch, "Begin with `git fetch origin "+branch+" && git checkout "+branch+"`. "+
 		"Push to this branch after each step. When all is done, push one last empty commit to it (`git commit --allow-empty`): "+
-		"its first line is `"+mark+"`, then an empty line, then your answer: what changed, what you tried, what is open, in a few lines."+more)
+		"its first line is `"+mark+"`, then an empty line, then your answer: what changed, what you tried, what is open, in a few lines. "+
+		"Nobody reads this session: the task ends with that commit on this branch and with nothing else, also when no file changed. "+
+		"So push it yourself, whatever way this project has of its own to hand out work or to end it."+more)
 	if err := l.trust(j.Repo); err != nil {
 		return elsewhere(err.Error())
 	}
@@ -522,17 +524,23 @@ func (l Login) terminal(dir, model, text string) string {
 	return codes.ReplaceAllString(said, " ")
 }
 
-var patience, look, fresh = 2 * time.Hour, 5 * time.Second, time.Minute
+var patience, silence, look, fresh = 2 * time.Hour, 10 * time.Minute, 5 * time.Second, time.Minute
 
-// wait looks at the branch on GitHub every few seconds until the last commit says that all is done.
+// wait looks at the branch on GitHub every few seconds until the last commit says that all is done. Claude Code does not
+// tell what a cloud session is doing, so one that has pushed nothing for a while gets a message that asks for that commit.
 func (j *Job) wait(l Login) error {
-	last, since, asked := "", time.Now(), time.Now()
+	last, since, asked, told := "", time.Now(), time.Now(), false
 	for ; ; time.Sleep(look) {
 		at, done, err := j.came()
 		if done {
 			return err
 		} else if at != last {
-			last, since = at, time.Now()
+			last, since, told = at, time.Now(), false
+		}
+		if !told && time.Since(since) > silence {
+			told = true
+			j.tell(fmt.Sprintf("Nothing has come to the branch %s for %v. If all is done, push the last empty commit to exactly this branch now, "+
+				"with `%s` as its first line and then your answer. If not, push what you have and go on.", j.Branch, silence, mark))
 		}
 		if time.Since(since) > patience {
 			return fmt.Errorf("it has pushed nothing for %v and may wait for an answer. See %s, answer with `colony tell %s \"...\"`, wait on with `colony again %[3]s`",

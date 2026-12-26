@@ -59,10 +59,12 @@ anything is in doubt it keeps the copy and says where it is.
 
 ## How the places talk with each other
 
-Through git and plain text, nothing else. Here Colony starts `claude -p` and reads what it prints. In the cloud it starts
-`claude --cloud`; the last commit on the branch, named `Colony-Done`, holds the answer. For another computer it puts a
-small signed commit under `refs/colony/tasks/` in the project's remote. That computer looks there every ten seconds, every
-minute when it is quiet, puts its own commit in that place to take the task, and answers as the cloud does.
+Through git and plain text, nothing else. Here Colony starts `claude -p` and reads what it prints. In the cloud it
+starts `claude --cloud`; the last commit on the branch, named `Colony-Done`, holds the answer. A cloud task that has
+pushed nothing for ten minutes gets one message that asks for it, as nothing else tells Colony how far it is. For
+another computer it puts a small signed commit under `refs/colony/tasks/` in the project's remote. That computer looks
+there every ten seconds, every minute when it is quiet, puts its own commit in that place to take the task, and answers
+as the cloud does.
 
 ## Good to know
 
