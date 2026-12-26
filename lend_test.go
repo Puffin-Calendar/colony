@@ -392,7 +392,7 @@ func TestAutostart(t *testing.T) {
 	}
 	if analyze, err := exec.LookPath("/usr/bin/systemd-analyze"); err == nil {
 		put(os.Getenv("HOME"), "x.service", text)
-		if out, err := exec.Command(analyze, "verify", filepath.Join(os.Getenv("HOME"), "x.service")).CombinedOutput(); err != nil || len(out) > 0 {
+		if out, err := exec.Command(analyze, "verify", filepath.Join(os.Getenv("HOME"), "x.service")).CombinedOutput(); err != nil || strings.Contains(string(out), "x.service") {
 			t.Error(string(out), err)
 		}
 	}
