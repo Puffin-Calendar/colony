@@ -295,6 +295,10 @@ func TestCloud(t *testing.T) {
 		t.Error("the branch should hold the work and not the mark:", s)
 	}
 
+	if s, _ := git(j.Repo, "worktree", "list"); strings.Contains(s, "\n") || there(home("work", j.ID)) {
+		t.Error("the place from which the cloud started is still there:", s)
+	}
+
 	// Somebody has the branch open and asks for it again.
 	git(j.Repo, "checkout", "-q", j.Branch)
 	j.State = "left"

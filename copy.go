@@ -82,6 +82,30 @@ func (j *Job) copy() (begun bool, err error) {
 	return begun, nil
 }
 
+// stand makes the place from which a cloud session starts. The session begins on the commit of the branch that is
+// checked out there, with the rules, hooks and skills of that commit. The place has no files: the cloud gets them from
+// GitHub.
+func (j *Job) stand(branch, from string) error {
+	j.leave(branch)
+	if l := hold("git.lock", syscall.LOCK_EX); l != nil {
+		defer l.Close()
+	}
+	_, err := git(j.Repo, "worktree", "add", "-q", "--no-checkout", "--no-track", "-B", branch, j.tree(), from)
+	return err
+}
+
+// leave removes that place again.
+func (j *Job) leave(branch string) {
+	if l := hold("git.lock", syscall.LOCK_EX); l != nil {
+		defer l.Close()
+	}
+	if there(j.tree()) {
+		git(j.Repo, "worktree", "remove", "--force", j.tree())
+		git(j.Repo, "branch", "-D", branch)
+	}
+	os.RemoveAll(home("work", j.ID))
+}
+
 // end stops the Claude Code that works on a task, with all it started. Its process id lies beside the copy, so this also
 // works when the colony that started it is gone.
 func (j *Job) end() {

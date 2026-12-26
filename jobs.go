@@ -291,6 +291,9 @@ func (j *Job) drop() error {
 			return err
 		}
 	}
+	if j.Where == "cloud" {
+		j.leave(j.Branch)
+	}
 	if _, err := git(j.Repo, "rev-parse", "-q", "--verify", "refs/heads/"+j.Branch); err == nil {
 		if _, err := git(j.Repo, "branch", "-D", j.Branch); err != nil {
 			return err
@@ -473,8 +476,9 @@ func (j *Job) cloud(l Login, out io.Writer) error {
 	if j.URL != "" { // the login before this one ran out; its session may wake up again, so this one gets its own branch
 		branch, from, more = j.Branch+"-2", "refs/remotes/origin/"+j.Branch, goOn
 	}
-	text := fmt.Sprintf(assignment, j.Task, branch, "Begin with `git fetch origin "+branch+" && git checkout "+branch+"`. "+
-		"Push to this branch after each step. When all is done, push one last empty commit to it (`git commit --allow-empty`): "+
+	text := fmt.Sprintf(assignment, j.Task, branch, "The cloud begins on a branch of its own, so first run "+
+		"`git fetch origin "+branch+" && git checkout "+branch+"`. Push to this branch after each step. "+
+		"When all is done, push one last empty commit to it (`git commit --allow-empty`): "+
 		"its first line is `"+mark+"`, then an empty line, then your answer: what changed, what you tried, what is open, in a few lines. "+
 		"Nobody reads this session: the task ends with that commit on this branch and with nothing else, also when no file changed. "+
 		"So push it yourself, whatever way this project has of its own to hand out work or to end it."+more)
@@ -484,7 +488,11 @@ func (j *Job) cloud(l Login, out io.Writer) error {
 	if err := push(j.Repo, "origin", from+":refs/heads/"+branch); err != nil {
 		return fmt.Errorf("GitHub did not take the branch: %w", err)
 	}
-	said := l.terminal(j.Repo, j.model(), text)
+	if err := j.stand(branch, from); err != nil {
+		return err
+	}
+	said := l.terminal(j.tree(), j.model(), text)
+	j.leave(branch)
 	url := page.FindString(said)
 	if url == "" {
 		push(j.Repo, "origin", "--delete", "refs/heads/"+branch)

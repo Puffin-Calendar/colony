@@ -17,6 +17,8 @@ case "$*" in
 	grep -q '"hasTrustDialogAccepted": true' "$d/.claude.json" || { echo "Trust this folder?"; sleep 60; exit; }
 	[ -e "$d/closed" ] && echo "the cloud is closed" && exit 1
 	branch=$(echo "$1" | sed -n 's/.*git checkout \([^`]*\)`.*/\1/p')
+	[ "$(git rev-parse --abbrev-ref HEAD)" = "$branch" ] || { echo "the cloud would begin on another commit"; exit 1; }
+	cd /
 	head -c 600 /dev/zero | tr '\0' .
 	echo "View: https://claude.ai/code/session_$(basename "$d" | tr -cd a-z)?from=cli"
 	trap '' HUP # what follows goes on after the terminal has closed, like the cloud
