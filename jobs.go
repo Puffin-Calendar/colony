@@ -682,10 +682,11 @@ func (j *Job) tell(text string) error {
 	}
 	for _, l := range config().Logins {
 		if l.Name == j.Login && j.URL != "" {
-			if s := string(l.ask("-p", text, "--cloud", filepath.Base(j.URL), "--output-format", "json")); !strings.Contains(s, `"ok":true`) {
-				return fmt.Errorf("the message did not arrive: %s", short(s))
+			s := string(l.within(time.Minute, "-p", text, "--cloud", filepath.Base(j.URL), "--output-format", "json")) // on a busy computer it takes half a minute
+			if strings.Contains(s, `"ok":true`) {
+				return nil
 			}
-			return nil
+			return fmt.Errorf("the message did not arrive: %s", cmp.Or(short(s), "Claude Code gave no answer"))
 		}
 	}
 	return fmt.Errorf("only a task in the cloud or on another computer can get a message")

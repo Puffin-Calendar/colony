@@ -75,8 +75,10 @@ func (l Login) folder() string {
 }
 
 // ask runs a command of Claude Code that calls no model.
-func (l Login) ask(args ...string) []byte {
-	ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
+func (l Login) ask(args ...string) []byte { return l.within(20*time.Second, args...) }
+
+func (l Login) within(limit time.Duration, args ...string) []byte {
+	ctx, stop := context.WithTimeout(context.Background(), limit)
 	defer stop()
 	c := exec.CommandContext(ctx, "claude", args...)
 	c.Env, c.Dir = l.env(), os.TempDir()

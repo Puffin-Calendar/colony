@@ -10,7 +10,7 @@ case "$*" in
 	;;
 "auth login") mkdir -p "$d"; rm -f "$d/out"; echo "Signed in." ;;
 "-p /usage") cat "$d/usage" ;;
-"-p "*" --cloud session_"*" --output-format json") echo "$2" >> "$d/told"; echo '{"ok":true}' ;;
+"-p "*" --cloud session_"*" --output-format json") [ -e "$d/deaf" ] && exit 1; echo "$2" >> "$d/told"; echo '{"ok":true}' ;;
 "--settings "*) printf '%s\n' "login $(basename "$d")" "$COLONY_HELLO" "$@" ;;
 "--model opus --cloud="*)
 	shift 2

@@ -414,6 +414,18 @@ func TestCloudForgets(t *testing.T) {
 	}
 }
 
+func TestTellSaysWhatFailed(t *testing.T) {
+	_, dir := world(t, "a")
+	j := &Job{Login: "a", URL: "https://claude.ai/code/session_a"}
+	if err := j.tell("go on"); err != nil {
+		t.Error(err)
+	}
+	put(dir("a"), "deaf", "")
+	if err := j.tell("go on"); err == nil || !strings.HasSuffix(err.Error(), "gave no answer") {
+		t.Error(err)
+	}
+}
+
 // A session that says nothing more, whatever anybody tells it, gives its place to a new one.
 func TestCloudStuck(t *testing.T) {
 	_, dir := world(t, "a")
