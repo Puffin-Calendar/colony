@@ -78,8 +78,10 @@ minute when it is quiet, puts its own commit in that place to take the task, and
 ## State
 
 Tried for real on 24 and 25 December 2026: three logins at once on one Mac and in the cloud, messages to a running cloud
-task, a chat that hands out tasks and merges them, a task that was stopped and went on. Tried only with stand-ins
-(`go test`): another computer over ssh, and a login that runs out in the middle.
+task, a chat that hands out tasks and merges them, a task that was stopped and went on. Also the install line's script on
+Ubuntu and Alpine, and lending through GitHub between two Colonies on one Mac: a task, a message to it, a stop, going on,
+and a forged order that was refused. Not tried yet: two real computers, and the start by itself after a restart. Tried
+only with stand-ins (`go test`): a login that runs out in the middle.
 
 ## Change it
 

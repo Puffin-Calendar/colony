@@ -134,8 +134,8 @@ func (j *Job) do(out io.Writer) error {
 	return err
 }
 
-// destination is where a task goes: where the person says, else to the cloud when the project is on GitHub, else here, and to
-// another computer when this one is full.
+// destination is where a task goes: where the person says, else to the cloud when the project is on GitHub, else here,
+// and to another computer when this one is full.
 func destination(repo, on string) (string, error) {
 	_, at := running()
 	if on == "here" || on == "cloud" {

@@ -539,3 +539,16 @@ func TestOpen(t *testing.T) {
 		t.Error("a command that does not exist cannot work:", string(out))
 	}
 }
+
+func TestAddLogin(t *testing.T) {
+	world(t, "a")
+	if out := says(t, "login", "work"); !strings.Contains(out, "Signed in.") || strings.Contains(out, "[Y/n]") {
+		t.Error("where nobody can answer it should not ask:", out)
+	}
+	if ls := config().Logins; len(ls) != 2 || ls[1].Name != "work" || filepath.Base(ls[1].Dir) != ".claude-work" {
+		t.Error(ls)
+	}
+	if out := says(t, "version"); !strings.HasPrefix(out, "colony ") {
+		t.Error(out)
+	}
+}

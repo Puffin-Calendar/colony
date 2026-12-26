@@ -8,6 +8,7 @@ case "$*" in
 	[ -e "$d/out" ] && echo '{"loggedIn":false}' && exit 1
 	echo '{"loggedIn":true,"email":"a@b.c","loginExpiresAt":"2030-01-02T03:04:05Z"}'
 	;;
+"auth login") mkdir -p "$d"; rm -f "$d/out"; echo "Signed in." ;;
 "-p /usage") cat "$d/usage" ;;
 "--settings "*) printf '%s\n' "login $(basename "$d")" "$COLONY_HELLO" "$@" ;;
 "--model opus --cloud="*)
