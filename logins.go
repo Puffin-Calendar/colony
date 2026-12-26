@@ -36,6 +36,8 @@ type Usage struct {
 	SignInEnd time.Time `json:"signin_end"`
 }
 
+var margin = time.Minute // a limit ends by the clock of somebody else
+
 const keep = 10 // percent of each window that stays free for the person
 
 // folders finds what may be a login on this computer: ~/.claude and ~/.claude-*.
@@ -181,7 +183,7 @@ func (l Login) refuse(until time.Time) {
 		known := map[string]Usage{}
 		load("usage.json", &known)
 		u := known[l.Name]
-		u.Refused = until
+		u.Refused = until.Add(margin)
 		known[l.Name] = u
 		save("usage.json", known)
 	})

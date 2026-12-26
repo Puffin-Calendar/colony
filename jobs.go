@@ -33,8 +33,12 @@ type Job struct {
 	Started, Ended               time.Time
 }
 
-// options is what whoever gives a task may choose. What is empty, Colony chooses.
-type options struct{ On, Login, Model string }
+// options is what whoever gives a task may choose. What is empty, Colony chooses. Once is for a check, which says what
+// went wrong instead of trying again.
+type options struct {
+	On, Login, Model string
+	Once             bool `json:",omitempty"`
+}
 
 func (j *Job) save()        { save(filepath.Join("jobs", j.ID+".json"), j) }
 func (j *Job) lock() string { return filepath.Join("jobs", j.ID+".lock") }
@@ -185,7 +189,7 @@ func (j *Job) try(out io.Writer) (err error) {
 	for {
 		if err != nil {
 			var e elsewhere
-			if !errors.As(err, &e) {
+			if !errors.As(err, &e) || j.Asked.Once {
 				return err
 			}
 			if e.quiet {
@@ -199,7 +203,7 @@ func (j *Job) try(out io.Writer) (err error) {
 			j.State = "waiting" // it gives its place to others while it looks for a new one
 			j.save()
 		}
-		l, none := j.pick(tried, err != nil, out)
+		l, none := j.pick(tried, out)
 		if halted(j.ID) {
 			return errStopped
 		} else if none != nil && err != nil {
@@ -220,8 +224,8 @@ func (j *Job) try(out io.Writer) (err error) {
 
 // pick waits until a login and a place on this computer are free and takes them. A task that has begun also waits for
 // the next five hours of a login; a new one says at once that there is no room.
-func (j *Job) pick(tried map[string]bool, begun bool, out io.Writer) (l Login, err error) {
-	var said time.Time
+func (j *Job) pick(tried map[string]bool, out io.Writer) (l Login, err error) {
+	begun, said := j.URL != "" || there(j.tree()), time.Time{}
 	for ; !halted(j.ID); time.Sleep(3 * time.Second) {
 		ls, c := logins(10*time.Minute), config()
 		if len(ls) == 0 {
@@ -233,16 +237,8 @@ func (j *Job) pick(tried map[string]bool, begun bool, out io.Writer) (l Login, e
 			if full = j.Where == "here" && at["here"] >= slots; full {
 				return
 			}
-			ls = slices.DeleteFunc(ls, func(x Login) bool {
-				return tried[x.Name] || j.Asked.Login != "" && j.Asked.Login != x.Name
-			})
-			now := time.Now()
+			ls, next = j.fit(ls, tried, on)
 			for _, x := range ls {
-				if at := x.back(now); at.After(now) && at.Sub(now) < 5*time.Hour && (next.IsZero() || at.Before(next)) {
-					next = at
-				}
-			}
-			for _, x := range rank(ls, on, now) {
 				if on[x.Name] >= c.Most {
 					full = true
 					continue
@@ -255,14 +251,30 @@ func (j *Job) pick(tried map[string]bool, begun bool, out io.Writer) (l Login, e
 		})
 		if l.Name != "" {
 			return l, nil
-		} else if !full && (!begun || next.IsZero()) {
+		} else if !full && !begun {
 			return l, fmt.Errorf("no login has room for this now; `colony where` shows when")
+		} else if !full && next.IsZero() {
+			return l, fmt.Errorf("no login can go on with this now")
 		} else if !full && !next.Equal(said) {
 			said = next
 			fmt.Fprintf(out, "%s waits until %s, when a login has room again\n", j.ID, next.Local().Format("15:04"))
 		}
 	}
 	return l, nil
+}
+
+// fit gives the logins that can take the task now, the best first, and when the next one gets room in the coming hours.
+func (j *Job) fit(ls []Login, tried map[string]bool, on map[string]int) (_ []Login, next time.Time) {
+	now := time.Now()
+	ls = slices.DeleteFunc(slices.Clone(ls), func(x Login) bool {
+		return tried[x.Name] || j.Asked.Login != "" && j.Asked.Login != x.Name
+	})
+	for _, x := range ls {
+		if at := x.back(now); at.After(now) && at.Sub(now) < 5*time.Hour && (next.IsZero() || at.Before(next)) {
+			next = at
+		}
+	}
+	return rank(ls, on, now), next
 }
 
 func (j *Job) finish(err error, out io.Writer) {
@@ -311,6 +323,10 @@ func (j *Job) drop() error {
 		}
 	}
 	if j.Where == "cloud" {
+		if late := j.late(); late != "" {
+			return fmt.Errorf("a session that was given up has gone on after all: its work is on GitHub in %s. "+
+				"Look at it, and when nobody needs it: git push origin --delete %[1]s", late)
+		}
 		j.leave(j.Branch)
 	}
 	if _, err := git(j.Repo, "rev-parse", "-q", "--verify", "refs/heads/"+j.Branch); err == nil {
@@ -326,6 +342,19 @@ func (j *Job) drop() error {
 		err = push(j.Repo, append([]string{"origin", "--delete"}, refs...)...)
 	}
 	return err
+}
+
+// late names the branch of an earlier session of a cloud task that holds work which the last one does not have.
+func (j *Job) late() string {
+	fetch(j.Repo, "work", 0, work)
+	last := "origin/" + j.Branch
+	all, _ := git(j.Repo, "for-each-ref", "--format=%(refname:lstrip=3)", "--no-merged", last, "refs/remotes/origin/colony/"+j.ID, "refs/remotes/origin/colony/"+j.ID+"-2*")
+	for _, b := range strings.Fields(all) {
+		if _, err := git(j.Repo, "diff", "--quiet", last+"...origin/"+b); err != nil {
+			return b
+		}
+	}
+	return ""
 }
 
 func (j *Job) stop(out io.Writer) error {
@@ -488,12 +517,18 @@ func (l Login) listen(r io.Reader, input io.Closer) (answer string, failed bool)
 	}
 }
 
-const mark = "Colony-Done"
+const (
+	mark = "Colony-Done"
+	work = "+refs/heads/colony/*:refs/remotes/origin/colony/*"
+)
 
 // cloud opens a session of Claude Code in the cloud and waits for its branch. Everything comes back through git.
 func (j *Job) cloud(l Login, out io.Writer) error {
 	branch, from, more := j.Branch, j.Base, ""
 	if j.URL != "" { // the login before this one ran out; its session may wake up again, so this one gets its own branch
+		if _, done, err := j.came(); done { // it did
+			return err
+		}
 		branch, from, more = j.Branch+"-2", "refs/remotes/origin/"+j.Branch, goOn
 	}
 	text := fmt.Sprintf(assignment, j.Task, branch, "The cloud begins on a branch of its own, so first run "+
@@ -577,7 +612,10 @@ func (j *Job) wait(l Login) error {
 		}
 		if time.Since(asked) > patience/4 && time.Since(since) > patience/4 {
 			if asked = time.Now(); l.empty() {
-				return elsewhere{why: "has nothing left, so its cloud session stands still", limit: true}
+				if !j.alone(l) {
+					return elsewhere{why: "has nothing left, so its cloud session stands still", limit: true}
+				}
+				since = asked // the message that comes after the limit wakes it
 			}
 		}
 	}
@@ -586,7 +624,7 @@ func (j *Job) wait(l Login) error {
 // came looks whether the last commit on the task's branch says that all is done. Then it brings the work home.
 func (j *Job) came() (at string, done bool, err error) {
 	branch := "refs/remotes/origin/" + j.Branch
-	fetch(j.Repo, "work", look, "+refs/heads/colony/*:refs/remotes/origin/colony/*")
+	fetch(j.Repo, "work", look, work)
 	if at, err = git(j.Repo, "rev-parse", "-q", "--verify", branch); err != nil {
 		return "", false, nil // nothing yet
 	}
@@ -609,10 +647,19 @@ func (j *Job) home(at, message string) error {
 	return nil
 }
 
-// empty asks whether a login has used up a window.
+// empty asks whether a login has used up a window that has not ended yet.
 func (l Login) empty() bool {
 	l = l.latest(fresh)
-	return !l.Read.IsZero() && (l.Five < 1 || l.Week < 1)
+	now := time.Now()
+	return !l.Read.IsZero() && (l.Five < 1 && now.Before(l.FiveReset) || l.Week < 1 && now.Before(l.WeekReset))
+}
+
+// alone says that no other login could go on with the task, while this one gets room again in the coming hours.
+func (j *Job) alone(l Login) bool {
+	on, _ := running()
+	ls, _ := j.fit(logins(fresh), nil, on)
+	left := time.Until(l.latest(fresh).back(time.Now()))
+	return len(ls) == 0 && left > 0 && left < 5*time.Hour
 }
 
 func (j *Job) tell(text string) error {

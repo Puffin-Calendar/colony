@@ -189,16 +189,16 @@ func check() error {
 	if len(c.Logins) == 0 {
 		return fmt.Errorf("Colony knows no login yet: colony setup")
 	}
-	tests := []options{{On: "here"}}
+	tests := []options{{On: "here", Once: true}}
 	others, _ := computers(repo)
 	for _, o := range others {
 		if o.awake() {
-			tests = append(tests, options{On: o.Name})
+			tests = append(tests, options{On: o.Name, Once: true})
 		}
 	}
 	if github(repo) {
 		for _, l := range c.Logins {
-			tests = append(tests, options{On: "cloud", Login: l.Name})
+			tests = append(tests, options{On: "cloud", Login: l.Name, Once: true})
 		}
 	}
 	var wait sync.WaitGroup

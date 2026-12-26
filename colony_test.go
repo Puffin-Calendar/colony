@@ -311,14 +311,33 @@ func TestAllRunOut(t *testing.T) {
 	wait.Wait()
 }
 
-// A task that has begun waits for the next five hours of its login. A new one does not.
+// A task that has begun waits for the next five hours of its login, also after somebody began it again. A new one does not.
 func TestWaitsForRoom(t *testing.T) {
 	_, dir := world(t, "a")
-	put(dir("a"), "limit", fmt.Sprint(time.Now().Add(4*time.Second).Unix()))
+	fast(t)
+	margin = time.Second
+	until := time.Now().Add(3 * time.Second)
+	put(dir("a"), "limit", fmt.Sprint(until.Unix()))
 	j, out := must(t, "Add a line", options{On: "here"})
 	if s := show(t, j, "who.txt"); s != ".claude-a\n.claude-a\nagain" || !strings.Contains(out, "waits until") {
 		t.Error("it should go on where it stood:", s, out)
 	}
+	if time.Since(until) < 0 {
+		t.Error("it went on before the limit was over")
+	}
+
+	Login{Name: "a"}.refuse(time.Now().Add(-time.Hour))
+	put(dir("a"), "limit", "")
+	j, err := run("Add a line", options{On: "here"}, new(bytes.Buffer))
+	if err == nil || j.State != "failed" {
+		t.Fatal("this limit is far away:", j, err)
+	}
+	os.Remove(filepath.Join(dir("a"), "limit"))
+	Login{Name: "a"}.refuse(time.Now().Add(2 * time.Second))
+	if err := j.do(new(bytes.Buffer)); err != nil {
+		t.Error("it has begun, so it should wait:", err)
+	}
+
 	Login{Name: "a"}.refuse(time.Now().Add(time.Hour))
 	if _, err := run("Add a line", options{On: "here"}, new(bytes.Buffer)); err == nil || !strings.Contains(err.Error(), "no login has room") {
 		t.Error("nothing has begun, so the person should hear it now:", err)
@@ -326,9 +345,9 @@ func TestWaitsForRoom(t *testing.T) {
 }
 
 func fast(t *testing.T) {
-	a, b, c, d := look, patience, silence, fresh
-	look, patience, silence, fresh = 200*time.Millisecond, 8*time.Second, time.Second, 0
-	t.Cleanup(func() { look, patience, silence, fresh = a, b, c, d })
+	a, b, c, d, e := look, patience, silence, fresh, margin
+	look, patience, silence, fresh, margin = 200*time.Millisecond, 8*time.Second, time.Second, 0, 0
+	t.Cleanup(func() { look, patience, silence, fresh, margin = a, b, c, d, e })
 }
 
 func onGitHub(j *Job) string {
@@ -407,6 +426,70 @@ func TestCloudStuck(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(dir("a"), "told"))
 	if n := strings.Count(string(b), "\n"); n < 2 {
 		t.Error("it may stand at a limit that is over, so it should hear more than once, not", n)
+	}
+
+	patience = 3 * time.Second
+	put(dir("a"), "mute", "")
+	j, err := run("Add a line", options{}, new(bytes.Buffer))
+	if err == nil || j.State != "left" || !strings.HasSuffix(j.Branch, "-2") || strings.HasSuffix(j.Branch, "-2-2") || !strings.Contains(err.Error(), "can go on") {
+		t.Error("two silent sessions are enough:", j, err)
+	}
+}
+
+// What a session does after it was given up is nobody's rubbish.
+func TestCloudLate(t *testing.T) {
+	_, dir := world(t, "a")
+	fast(t)
+	patience = 4 * time.Second
+	put(dir("a"), "stuck", "")
+	j, _ := must(t, "Add a line", options{})
+	first := strings.TrimSuffix(j.Branch, "-2")
+	sh := exec.Command("sh", "-ec", `
+		git fetch -q origin; git checkout -q --detach origin/"$1"
+		git commit -q --no-verify --allow-empty -m "Still here"; git push -q --no-verify origin HEAD:refs/heads/"$1"`, "sh", first)
+	if out, err := sh.CombinedOutput(); err != nil {
+		t.Fatal(string(out))
+	}
+	if s := j.late(); s != "" {
+		t.Error("there is nothing in it:", s)
+	}
+	sh = exec.Command("sh", "-ec", `
+		echo late > late.txt; git add .; git commit -q --no-verify -m late; git push -q --no-verify origin HEAD:refs/heads/"$1"; git checkout -q main`, "sh", first)
+	if out, err := sh.CombinedOutput(); err != nil {
+		t.Fatal(string(out))
+	}
+	if err := j.drop(); err == nil || !strings.Contains(err.Error(), first) || !strings.Contains(onGitHub(j), "heads/"+first+"\n") {
+		t.Error("work is gone, or nobody hears of it:", err, onGitHub(j))
+	}
+	if err := push(j.Repo, "origin", "--delete", first); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.drop(); err != nil || onGitHub(j) != "" {
+		t.Error("now it may go:", err, onGitHub(j))
+	}
+}
+
+// With no other login, a session at its limit is waited for and woken, and no second one does the work again.
+func TestCloudRests(t *testing.T) {
+	_, dir := world(t, "a")
+	fast(t)
+	put(dir("a"), "rests", uses(100, 49, time.Hour))
+	time.AfterFunc(12*time.Second, func() { // longer than anybody is patient
+		put(dir("a"), "usage", uses(0, 49, 5*time.Hour))
+		os.Remove(filepath.Join(dir("a"), "rests"))
+	})
+	if j, out := must(t, "Add a line", options{}); strings.HasSuffix(j.Branch, "-2") || strings.Count(out, "runs (") != 1 {
+		t.Error("the first session should have ended it:", j, out)
+	}
+}
+
+func TestEmpty(t *testing.T) {
+	_, dir := world(t, "a")
+	fast(t)
+	for left, want := range map[time.Duration]bool{time.Hour: true, -time.Hour: false} {
+		if put(dir("a"), "usage", uses(100, 49, left)); (Login{Name: "a"}).empty() != want {
+			t.Error("a window that ended", -left, "ago is used up:", !want)
+		}
 	}
 }
 

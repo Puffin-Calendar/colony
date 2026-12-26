@@ -29,6 +29,13 @@ case "$*" in
 		[ -e "$d/one" ] || { git commit -qm step; git push -q origin "$branch"; }
 		[ -e "$d/dies" ] && cp "$d/dies" "$d/usage" && exit
 		[ -e "$d/stuck" ] && rm "$d/stuck" && exit
+		[ -e "$d/mute" ] && exit
+		if [ -e "$d/rests" ]; then # stands at a limit, and goes on when somebody writes to it after that
+			cp "$d/rests" "$d/usage"
+			while [ -e "$d/rests" ]; do sleep 0.1; done
+			: > "$d/told"
+			while ! [ -s "$d/told" ]; do sleep 0.1; done
+		fi
 		while [ -e "$d/forgets" ] && ! grep -q "$branch" "$d/told"; do sleep 0.2; done
 		git commit -q --allow-empty -m "Colony-Done
 
