@@ -210,6 +210,38 @@ func TestNoWorkIsLost(t *testing.T) {
 	}
 }
 
+// Git 2.54 lost work when many tasks fetched and committed at once: each of them started its housekeeping.
+func TestTasksLeaveGitAlone(t *testing.T) {
+	repo, _ := world(t, "a")
+	trace := filepath.Join(filepath.Dir(repo), "trace")
+	t.Setenv("GIT_TRACE2_EVENT", trace)
+	starts := func(command string) (n int) {
+		b, _ := os.ReadFile(trace)
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.Contains(l, `"event":"start"`) && strings.Contains(l, `"`+command+`"`) {
+				n++
+			}
+		}
+		return n
+	}
+	var wait sync.WaitGroup
+	for range 20 {
+		wait.Go(func() { (&Job{Repo: repo, Branch: "colony/x"}).came() })
+	}
+	wait.Wait()
+	if n := starts("fetch"); n != 1 {
+		t.Errorf("20 tasks that look at the same moment need one fetch, not %d", n)
+	}
+	if there(filepath.Join(repo, ".git", "FETCH_HEAD")) {
+		t.Error("a git pull of the person could take the work of tasks for its own")
+	}
+	must(t, "Add a line", options{On: "here"})       // Colony commits it
+	must(t, "Leave the branch", options{On: "here"}) // it commits by itself
+	if n := starts("commit"); n != 2 || starts("maintenance")+starts("gc") > 0 {
+		t.Errorf("after %d commits git began to tidy up", n)
+	}
+}
+
 func TestNextLogin(t *testing.T) {
 	_, dir := world(t, "a", "b")
 	put(dir("a"), "limit", "")

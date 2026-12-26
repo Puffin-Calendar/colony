@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -37,6 +38,16 @@ func feed(input, line string) (string, error) {
 
 func sh(line string) (string, error) { return feed("", line) }
 
+// No git that comes from us, also not that of a task, tidies up the repository by itself. Git 2.54 lets several of these
+// run at once in the background, and they delete each other's packs with the work in them. The person's own git goes on
+// tidying up.
+func init() {
+	n, _ := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT")) // the person may have settings there too
+	os.Setenv(fmt.Sprint("GIT_CONFIG_KEY_", n), "maintenance.auto")
+	os.Setenv(fmt.Sprint("GIT_CONFIG_VALUE_", n), "false")
+	os.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(n+1))
+}
+
 func git(dir string, args ...string) (string, error) {
 	return sh("GIT_TERMINAL_PROMPT=0 git -C " + quote(append([]string{dir}, args...)...))
 }
@@ -47,6 +58,20 @@ func push(repo string, args ...string) error {
 		defer l.Close()
 	}
 	_, err := git(repo, append([]string{"-c", "http.postBuffer=200000000", "push", "-q", "--no-verify"}, args...)...)
+	return err
+}
+
+// fetch gets refs for all tasks of a project together: who comes while another one fetches waits, and uses what that one
+// brought. FETCH_HEAD stays as it is, as a `git pull` of the person may be about to read it.
+func fetch(repo, what string, refs ...string) error {
+	if l := hold("fetch-"+what+strings.ReplaceAll(repo, "/", "-"), syscall.LOCK_EX); l != nil {
+		defer l.Close()
+		if s, err := l.Stat(); err == nil && s.Size() > 0 && time.Since(s.ModTime()) < look {
+			return nil
+		}
+		defer l.WriteAt([]byte("."), 0) // now is when it was fetched, also when that failed
+	}
+	_, err := git(repo, append([]string{"fetch", "-q", "--no-tags", "--no-write-fetch-head", "origin"}, refs...)...)
 	return err
 }
 
@@ -147,6 +172,9 @@ func (j *Job) back() error {
 // clean removes the copy, unless it holds something that is not committed.
 func (j *Job) clean() error {
 	j.end()
+	if l := hold("git.lock", syscall.LOCK_EX); l != nil { // while one goes, git can fail to make another
+		defer l.Close()
+	}
 	if there(j.tree()) {
 		if _, err := git(j.Repo, "worktree", "remove", j.tree()); err != nil {
 			return fmt.Errorf("its copy stays in %s: %w", j.tree(), err)

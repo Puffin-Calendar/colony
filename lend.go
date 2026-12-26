@@ -196,6 +196,7 @@ func serve() error {
 		return fmt.Errorf("this computer does not know for whom yet: `colony computer` on the other one prints the line to paste here")
 	}
 	for _, l := range c.Lends {
+		git(l.Dir, "maintenance", "run", "--auto", "--quiet") // nobody else tidies up this copy, and one at a time is safe
 		fmt.Printf("%s waits for tasks for %s. Ctrl-C ends it.\n", c.Me, l.Project)
 		for _, j := range jobs() {
 			if j.lent() && j.Repo == l.Dir {
@@ -230,7 +231,7 @@ func serve() error {
 
 // look does what new orders say, and ends a task whose order has gone. It is true while there is work.
 func (l Lend) look(refused map[string]bool) (work bool, err error) {
-	if _, err := git(l.Dir, "fetch", "-q", "--prune", "--no-tags", "origin", "+"+tasks+"*:"+tasks+"*"); err != nil {
+	if _, err := git(l.Dir, "fetch", "-q", "--prune", "--no-tags", "--no-write-fetch-head", "origin", "+"+tasks+"*:"+tasks+"*"); err != nil {
 		return false, err
 	}
 	list, err := git(l.Dir, "for-each-ref", "--format=%(objectname) %(refname)", tasks) // the orders for a task in their turn
