@@ -41,6 +41,9 @@ func TestUsage(t *testing.T) {
 	if w := time.Date(2026, 12, 25, 5, 50, 0, 0, time.UTC); !u.FiveReset.Equal(w) {
 		t.Error("five hours reset at", u.FiveReset.UTC())
 	}
+	if s := (Login{Name: "a", Usage: Usage{Five: 40, Week: 100, Read: time.Now()}}).String(); !strings.HasSuffix(s, "five hours  40% left   week 100% left") {
+		t.Error("there is no end to show when none was named:", s)
+	}
 	if w := time.Date(2026, 12, 28, 19, 0, 0, 0, time.UTC); !u.WeekReset.Equal(w) {
 		t.Error("week resets at", u.WeekReset.UTC())
 	}

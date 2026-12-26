@@ -267,8 +267,14 @@ func (l Login) String() string {
 	if l.Read.IsZero() {
 		return fmt.Sprintf("%-12s not signed in, or it has not answered yet: colony login %s", l.Name, l.Name)
 	}
-	s := fmt.Sprintf("%-12s five hours %3.0f%% left, new at %s   week %3.0f%% left, new %s", l.Name,
-		l.Five, l.FiveReset.Local().Format("15:04"), l.Week, l.WeekReset.Local().Format("Mon 15:04"))
+	fresh := func(at time.Time, how string) string { // Claude Code does not name an end when a week has just begun
+		if at.IsZero() {
+			return ""
+		}
+		return ", new " + at.Local().Format(how)
+	}
+	s := fmt.Sprintf("%-12s five hours %3.0f%% left%s   week %3.0f%% left%s", l.Name,
+		l.Five, fresh(l.FiveReset, "at 15:04"), l.Week, fresh(l.WeekReset, "Mon 15:04"))
 	if time.Now().Before(l.Refused) {
 		s += "   takes no work until " + l.Refused.Local().Format("Mon 15:04")
 	}
