@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for what starts programs with the computer, so that no test ever reaches the real one.
+echo "launchctl $*" >> "$HOME/service"

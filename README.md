@@ -7,21 +7,47 @@ Colony itself uses no AI. It picks the login and the place by fixed rules, and C
 
 ## Start
 
-    go install github.com/Puffin-Calendar/colony@latest
+    curl -fsSL https://raw.githubusercontent.com/Puffin-Calendar/colony/main/install.sh | sh
     colony
 
-Go puts the program in `~/go/bin`; add that folder to your `PATH` when the shell does not find `colony`.
+The first line puts one program into `~/.local/bin`, after a check that it is the released one, and changes nothing else.
+The same line brings a newer Colony later. With Go you can also take `go install github.com/Puffin-Calendar/colony@latest`.
 
-The first time it asks which logins it may use, whether you want to add one or another computer, and does one tiny task
-in every place to show that all works. `colony setup` asks again, `colony help` lists all commands.
+The first time Colony asks which logins it may use, whether you want to add one or another computer, and does one tiny
+task in every place to show that all works. `colony setup` asks again, `colony help` lists all commands.
 
-You need Claude Code, git, and Go 1.26 or newer to install it. It runs on macOS and Linux; on Windows only inside WSL.
+You need git and Claude Code; when Claude Code is missing, Colony offers to install it. It runs on macOS and Linux. On
+Windows it runs only inside WSL.
+
+## Another login
+
+`colony login work` signs in and asks whether the new login should have the settings of your first one. Then it copies
+what you made yourself: `settings.json`, `CLAUDE.md`, `keybindings.json`, skills, agents, commands, rules, output styles,
+themes and workflows. It never copies sign-ins, chats or history, overwrites nothing, and says what it left out because it
+may be secret, such as `env` in `settings.json`. Plugins come along by their names, and Claude Code fetches them. MCP
+servers do not: Claude Code keeps them in the file with your account.
+
+## Another computer
+
+In the project, type `colony computer`. It prints one line. Paste that line into a terminal on the other computer, on
+Windows into WSL. It installs Colony there, and Claude Code when it is missing, opens the sign-in when there is none, gets
+the project, and waits for tasks. If you like, it does so by itself from then on whenever that computer starts.
+
+    colony run --on <computer> "task"
+
+- git on the other computer must be able to push to the project. ssh between the computers is not needed.
+- It does only what your first computer has signed, for that project and that computer, and each task once. The line you
+  paste holds nothing secret: the public key and the address of the project.
+- Whoever can read the project can read the tasks in it. Whoever can push to it can make a task stop or fake an answer, as
+  with every branch, but cannot run anything on your computer.
+- On Windows the start by itself needs systemd in WSL, and WSL itself starts only when you or Windows open it.
+- `colony lend off` on that computer ends it.
 
 ## What happens when you ask for something
 
 1. Claude does small things in the chat. For the rest it runs `colony run "task"`, several at once.
 2. Colony picks the place. Something that only this computer has: here. A project on GitHub: the cloud. Any other
-   project: the least busy of your computers.
+   project: here, and when this computer is full another one.
 3. It picks the login. What is left of the five hours, times what is left of the week for each day until it resets,
    shared by the tasks that run there. 10% of each stays free for you.
 4. The task gets its own copy of the project on its own branch, `colony/...`.
@@ -33,8 +59,10 @@ anything is in doubt it keeps the copy and says where it is.
 
 ## How the places talk with each other
 
-Through git and plain text, nothing else. Here and over ssh Colony starts `claude -p` and reads what it prints. In the
-cloud it starts `claude --cloud`; the last commit on the branch, named `Colony-Done`, holds the answer.
+Through git and plain text, nothing else. Here Colony starts `claude -p` and reads what it prints. In the cloud it starts
+`claude --cloud`; the last commit on the branch, named `Colony-Done`, holds the answer. For another computer it puts a
+small signed commit under `refs/colony/tasks/` in the project's remote. That computer looks there every ten seconds, every
+minute when it is quiet, puts its own commit in that place to take the task, and answers as the cloud does.
 
 ## Good to know
 
@@ -44,8 +72,8 @@ cloud it starts `claude --cloud`; the last commit on the branch, named `Colony-D
   Your deny rules hold either way. Colony also marks each project in which you use it as trusted, on each login that works
   there. So use it in projects whose code you know.
 - Your chat stays on its login. When that one is used up, `colony` opens a new chat on another.
-- Settings are in `~/.local/share/colony/config.json`: `logins`, `computers`, `most` (tasks at once on one login),
-  `model` and `mode`, the same for all logins.
+- Settings are in `~/.local/share/colony/config.json`: `logins`, `most` (tasks at once on one login), `model` and `mode`,
+  the same for all logins.
 
 ## State
 
@@ -55,8 +83,8 @@ task, a chat that hands out tasks and merges them, a task that was stopped and w
 
 ## Change it
 
-`go vet . && go test -race .` runs the tests. They use stand-ins for `claude` and `ssh` in `testdata/bin`, so they need no
-login and cost nothing.
+`go vet . && go test -race .` runs the tests. They use a stand-in for `claude` in `testdata/bin`, so they need no login and
+cost nothing. GitHub runs them on macOS, on Linux and on Windows in WSL for each push.
 
 ## License
 

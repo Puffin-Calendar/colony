@@ -17,6 +17,7 @@ import (
 // TestMain lets a test start this program as colony itself, to stop it from outside.
 func TestMain(m *testing.M) {
 	if os.Getenv("COLONY_AS_PROGRAM") != "" {
+		look, near, far = 200*time.Millisecond, 200*time.Millisecond, 500*time.Millisecond
 		main()
 		return
 	}
@@ -82,23 +83,21 @@ func TestRank(t *testing.T) {
 
 func put(dir, name, text string) { os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600) }
 
-// world is a project on a made-up GitHub, with logins and one other computer.
+// world is a project on a made-up GitHub, with logins, and an empty home folder for another computer.
 func world(t *testing.T, names ...string) (repo string, dir func(login string) string) {
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	bin, _ := filepath.Abs("testdata/bin")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("HOME", root)
 	t.Setenv("COLONY_DIR", filepath.Join(root, "colony"))
-	t.Setenv("OTHER_HOME", filepath.Join(root, "studio"))
 	t.Setenv("FAKE_GITHUB", filepath.Join(root, "github.git"))
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "gitconfig"))
 	dir = func(l string) string { return filepath.Join(root, ".claude-"+l) }
-	os.MkdirAll(filepath.Join(root, "studio", ".local"), 0o700)
-	os.Symlink(bin, filepath.Join(root, "studio", ".local", "bin"))
-	c := Config{Most: 2, Computers: []Place{{Name: "studio", At: "me@studio", Root: filepath.Join(root, "studio", "colony")}}}
+	os.MkdirAll(filepath.Join(root, "studio", ".claude"), 0o700)
+	put(filepath.Join(root, "studio", ".claude"), "usage", fmt.Sprintf(said, 50))
+	c := Config{Most: 2}
 	for _, n := range names {
 		os.MkdirAll(dir(n), 0o700)
-		os.MkdirAll(filepath.Join(root, "studio", ".claude-"+n), 0o700)
 		put(dir(n), "usage", fmt.Sprintf(said, 50))
 		put(dir(n), ".claude.json", "{}")
 		c.Logins = append(c.Logins, Login{Name: n, Dir: dir(n)})
@@ -108,7 +107,8 @@ func world(t *testing.T, names ...string) (repo string, dir func(login string) s
 	sh := exec.Command("sh", "-ec", `
 		git config --global user.name t; git config --global user.email t@t; git config --global init.defaultBranch main
 		git init -q --bare "$FAKE_GITHUB"; git init -q shop; cd shop
-		git remote add origin https://github.com/x/shop.git; git config url."$FAKE_GITHUB".insteadOf https://github.com/x/shop.git
+		git remote add origin https://github.com/x/shop.git
+		for c in gitconfig studio/gitconfig; do git config -f ../$c url."$FAKE_GITHUB".insteadOf https://github.com/x/shop.git; done
 		echo hi > a.txt; git add .; git commit -qm one
 		printf '#!/bin/sh\nexit 1\n' | tee .git/hooks/pre-push > .git/hooks/pre-commit; chmod +x .git/hooks/pre-*`)
 	sh.Dir = root
@@ -136,10 +136,8 @@ func tidy(t *testing.T, j *Job) {
 	if s, _ := git(j.Repo, "worktree", "list"); strings.Contains(s, "\n") {
 		t.Error("a copy was left behind:", s)
 	}
-	for _, h := range []string{home(), filepath.Join(os.Getenv("OTHER_HOME"), "colony")} {
-		if left, _ := filepath.Glob(filepath.Join(h, "work", "*")); len(left) > 0 {
-			t.Error("something was left behind:", left)
-		}
+	if left, _ := filepath.Glob(home("work", "*")); len(left) > 0 {
+		t.Error("something was left behind:", left)
 	}
 }
 
@@ -183,36 +181,29 @@ func TestPackages(t *testing.T) {
 
 // Whatever a task does with git, its work comes home or its copy stays.
 func TestNoWorkIsLost(t *testing.T) {
-	for _, on := range []string{"here", "studio"} {
-		t.Run(on, func(t *testing.T) { noWorkIsLost(t, on) })
-	}
-}
-
-func noWorkIsLost(t *testing.T, on string) {
 	repo, _ := world(t, "a")
 	git(repo, "config", "status.showUntrackedFiles", "no")
 	for _, task := range []string{"Add a line", "Leave the branch", "Make a branch"} {
-		j, _ := must(t, task, options{On: on})
+		j, _ := must(t, task, options{On: "here"})
 		if show(t, j, "who.txt") != ".claude-a" {
-			t.Errorf("%s, %s: the work is not on %s", on, task, j.Branch)
+			t.Errorf("%s: the work is not on %s", task, j.Branch)
 		}
 	}
 	git(repo, "config", "--unset", "status.showUntrackedFiles")
 
-	if _, err := run("Change both", options{On: on}, new(bytes.Buffer)); err == nil || !strings.Contains(err.Error(), "its copy stays in") {
+	if _, err := run("Change both", options{On: "here"}, new(bytes.Buffer)); err == nil || !strings.Contains(err.Error(), "its copy stays in") {
 		t.Error("two lines of work, and nobody was told:", err)
 	}
 
 	var out bytes.Buffer
-	j, err := run("Break git", options{On: on}, &out)
+	j, err := run("Break git", options{On: "here"}, &out)
 	if err == nil || !strings.Contains(err.Error(), "its copy stays in") || !strings.Contains(out.String(), "did it") {
 		t.Fatal("the work could not be committed, and nobody was told:", err, out.String())
 	}
 	if j.drop() == nil {
 		t.Error("drop removed work that is not committed")
 	}
-	p, _ := named(on, config().Computers)
-	lock, _ := p.git(p.tree(j), "rev-parse", "--path-format=absolute", "--git-path", "index.lock")
+	lock, _ := git(j.tree(), "rev-parse", "--path-format=absolute", "--git-path", "index.lock")
 	os.Remove(lock)
 	if j, err = find(j.ID); err != nil || j.do(new(bytes.Buffer)) != nil || show(t, j, "who.txt") != ".claude-a\n.claude-a\nagain" {
 		t.Error("the task should go on from its copy:", err, show(t, j, "who.txt"))
@@ -237,13 +228,15 @@ func TestNextLogin(t *testing.T) {
 
 func TestSpread(t *testing.T) {
 	world(t, "a", "b", "c")
+	defer func(n int) { slots = n }(slots)
+	slots = 6
 	t.Setenv("FAKE_WORK", "1")
 	var wait sync.WaitGroup
 	var lock sync.Mutex
 	on := map[string]int{}
 	for range 6 {
 		wait.Go(func() {
-			j, err := run("Add a line", options{On: "studio"}, new(bytes.Buffer))
+			j, err := run("Add a line", options{On: "here"}, new(bytes.Buffer))
 			if err != nil {
 				t.Error(err)
 			}
@@ -255,23 +248,6 @@ func TestSpread(t *testing.T) {
 	wait.Wait()
 	if on["a"] != 2 || on["b"] != 2 || on["c"] != 2 {
 		t.Error("six tasks on three equal logins:", on)
-	}
-}
-
-func TestOtherComputer(t *testing.T) {
-	world(t, "a")
-	j, _ := must(t, "Add a line", options{On: "studio"})
-	if show(t, j, "who.txt") != ".claude-a" || j.Where != "studio" {
-		t.Error(j)
-	}
-	if left, _ := filepath.Glob(filepath.Join(os.Getenv("OTHER_HOME"), "colony", "work", "*", "tree")); len(left) > 0 {
-		t.Error("a copy was left there:", left)
-	}
-	if _, err := run("x", options{On: "nowhere"}, new(bytes.Buffer)); err == nil {
-		t.Error("there is no such computer")
-	}
-	if p := freest([]Place{{Name: "off", At: "me@off"}}, nil); p.Name != "here" {
-		t.Error("a computer that does not answer got the work")
 	}
 }
 
@@ -422,16 +398,6 @@ func TestTrust(t *testing.T) {
 	}
 }
 
-func TestNameOf(t *testing.T) {
-	others := []Place{{Name: "studio", At: "me@studio.local"}}
-	for at, want := range map[string]string{"me@mini.local": "mini", "me@studio.local": "studio", "you@studio.home": "you@studio.home",
-		"me@192.168.1.20": "me@192.168.1.20", "me@cloud.example.com": "me@cloud.example.com"} {
-		if n := nameOf(at, others); n != want {
-			t.Errorf("%s is called %s, not %s", at, n, want)
-		}
-	}
-}
-
 func TestMode(t *testing.T) {
 	for _, c := range [][3]string{{free, "", free}, {free, "n", checked}, {free, "No", checked}, {checked, "", checked},
 		{checked, "Y", free}, {"plan", "", "plan"}, {"plan", "n", "plan"}} {
@@ -461,7 +427,8 @@ func TestRequest(t *testing.T) {
 
 // colony is this program as a process of its own.
 func colony(args ...string) *exec.Cmd {
-	c := exec.Command(os.Args[0], args...)
+	self, _ := os.Executable()
+	c := exec.Command(self, args...)
 	c.Env = append(os.Environ(), "COLONY_AS_PROGRAM=1")
 	return c
 }
@@ -481,7 +448,7 @@ func atWork(t *testing.T, n int) (pids []int) {
 	for range 100 {
 		pids = nil
 		files, _ := filepath.Glob(home("work", "*", "pid"))
-		there, _ := filepath.Glob(filepath.Join(os.Getenv("OTHER_HOME"), "colony", "work", "*", "pid"))
+		there, _ := filepath.Glob(filepath.Join(os.Getenv("HOME"), "studio", "colony", "work", "*", "pid"))
 		for _, f := range append(files, there...) {
 			var pid int
 			if b, _ := os.ReadFile(f); len(b) > 0 {
@@ -544,19 +511,6 @@ func TestStopAndAgain(t *testing.T) {
 	}
 }
 
-// A check runs several tasks in one process, one of them on another computer.
-func TestAllWorkersEnd(t *testing.T) {
-	world(t, "a")
-	os.RemoveAll(os.Getenv("FAKE_GITHUB"))
-	t.Setenv("FAKE_WORK", "30")
-	c := colony("check")
-	c.Start()
-	pids := atWork(t, 2)
-	c.Process.Signal(syscall.SIGTERM)
-	c.Wait()
-	gone(t, pids)
-}
-
 func TestOpen(t *testing.T) {
 	repo, dir := world(t, "a", "b")
 	put(dir("a"), "usage", fmt.Sprintf(said, 80))
@@ -578,7 +532,7 @@ func TestOpen(t *testing.T) {
 	if s := says(t); !strings.HasPrefix(s, "login .claude-a\n") {
 		t.Error("a new chat takes the login with the most room:", s)
 	}
-	if s := says(t, "where"); !strings.HasPrefix(s, "a ") || !strings.Contains(s, "studio") {
+	if s := says(t, "where"); !strings.HasPrefix(s, "a ") || !strings.Contains(s, "\nhere ") {
 		t.Error(s)
 	}
 	if out, err := colony("check-docs", "--strict").CombinedOutput(); err == nil {

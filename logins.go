@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata" // a small Linux has no time zones of its own
 )
 
 // Login is one Claude Code sign-in: a folder that CLAUDE_CONFIG_DIR points to. The usual one, ~/.claude, has no Dir.
@@ -64,6 +65,11 @@ func (l Login) env(extra ...string) []string {
 		out = append(out, "CLAUDE_CONFIG_DIR="+l.Dir)
 	}
 	return append(out, extra...)
+}
+
+func (l Login) folder() string {
+	u, _ := os.UserHomeDir()
+	return cmp.Or(l.Dir, filepath.Join(u, ".claude"))
 }
 
 // ask runs a command of Claude Code that calls no model.
@@ -159,14 +165,6 @@ func (l Login) status() (s status) {
 }
 
 func (s status) in() bool { return s.LoggedIn != nil && *s.LoggedIn }
-
-// there puts a login in front of a command on another computer, where its folder has the same name.
-func (l Login) there(p Place) string {
-	if p.At == "" || l.Dir == "" {
-		return ""
-	}
-	return `CLAUDE_CONFIG_DIR="$HOME/` + filepath.Base(l.Dir) + `" `
-}
 
 func (l Login) refuse(until time.Time) {
 	locked(func() {

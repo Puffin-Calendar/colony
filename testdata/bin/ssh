@@ -1,6 +1,0 @@
-#!/bin/sh
-# Stands in for ssh: the other computer is another home folder on this one.
-while [ "$1" = -o ]; do shift 2; done
-[ "$1" = me@studio ] || exit 255
-shift
-cd "$OTHER_HOME" && HOME=$OTHER_HOME exec sh -c "$*"

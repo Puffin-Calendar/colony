@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,11 +10,12 @@ import (
 )
 
 type Config struct {
-	Logins    []Login `json:"logins"`
-	Computers []Place `json:"computers,omitempty"`
-	Most      int     `json:"most"`  // tasks at the same time on one login
-	Model     string  `json:"model"` // the same on every login, whatever its own settings say
-	Mode      string  `json:"mode"`  // Claude Code's permission mode; deny rules hold in every mode
+	Logins []Login `json:"logins"`
+	Most   int     `json:"most"`            // tasks at the same time on one login
+	Model  string  `json:"model"`           // the same on every login, whatever its own settings say
+	Mode   string  `json:"mode"`            // Claude Code's permission mode; deny rules hold in every mode
+	Me     string  `json:"me,omitempty"`    // what this computer is called where it lends itself
+	Lends  []Lend  `json:"lends,omitempty"` // for whom it does so
 }
 
 const (
@@ -58,12 +60,15 @@ func save(name string, v any) error {
 
 // replace changes a file in one step, so nobody ever reads half of it.
 func replace(file string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetIndent("", "  ")
+	e.SetEscapeHTML(false) // people read these files too
+	if err := e.Encode(v); err != nil {
 		return err
 	}
 	t := file + "." + strconv.Itoa(os.Getpid())
-	if err := os.WriteFile(t, b, 0o600); err != nil {
+	if err := os.WriteFile(t, b.Bytes(), 0o600); err != nil {
 		return err
 	}
 	return os.Rename(t, file)

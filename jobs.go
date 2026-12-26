@@ -25,8 +25,9 @@ import (
 type Job struct {
 	ID, Task, Repo, Branch, Base string
 	Asked                        options
-	Where, Login, URL, Answer    string
+	Where, Login, URL, Answer    string // Where is here, cloud, or the name of another computer
 	State                        string // waiting, running, done, failed, stopped; or left, when nobody waits for it any more
+	Order                        string // the ref of the order to do it, while another computer does it for us or we do it for another
 	Pid                          int
 	Started, Ended               time.Time
 }
@@ -36,6 +37,15 @@ type options struct{ On, Login, Model string }
 
 func (j *Job) save()        { save(filepath.Join("jobs", j.ID+".json"), j) }
 func (j *Job) lock() string { return filepath.Join("jobs", j.ID+".lock") }
+func (j *Job) away() bool   { return j.Where != "here" && j.Where != "cloud" }
+func (j *Job) lent() bool   { return j.Where == "here" && j.Order != "" }
+
+func (j *Job) place() string {
+	if j.Login == "" {
+		return j.Where
+	}
+	return j.Where + ", login " + j.Login
+}
 
 // jobs lists every task. One whose colony has ended, for whatever reason, no longer holds its lock.
 func jobs() (out []Job) {
@@ -99,10 +109,10 @@ func run(task string, asked options, out io.Writer) (*Job, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the project has no commit yet")
 	}
-	j := &Job{ID: name(task), Task: task, Asked: asked, Repo: repo, Base: base, Where: asked.On, Started: time.Now()}
+	j := &Job{ID: name(task), Task: task, Asked: asked, Repo: repo, Base: base, Started: time.Now()}
 	j.Branch = "colony/" + j.ID
-	if j.Where == "" && github(repo) {
-		j.Where = "cloud"
+	if j.Where, err = destination(repo, asked.On); err != nil {
+		return nil, err
 	}
 	if s, _ := git(wd, "status", "--porcelain"); s != "" {
 		fmt.Fprintf(out, "%s starts from the last commit, without %d changed files\n", j.ID, strings.Count(s, "\n")+1)
@@ -124,16 +134,30 @@ func (j *Job) do(out io.Writer) error {
 	return err
 }
 
-// project is the main folder of a project, also when we stand in one of its worktrees.
-func project(dir string) (string, error) {
-	s, err := git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	return strings.TrimSuffix(s, "/.git"), err
+// destination is where a task goes: where the person says, else to the cloud when the project is on GitHub, else here, and to
+// another computer when this one is full.
+func destination(repo, on string) (string, error) {
+	_, at := running()
+	if on == "here" || on == "cloud" {
+		return on, nil
+	} else if on == "" && github(repo) {
+		return "cloud", nil
+	} else if on == "" && at["here"] < slots {
+		return "here", nil
+	}
+	others, err := computers(repo)
+	for _, c := range others {
+		if strings.HasPrefix(c.Name, on) && (on != "" || c.awake()) {
+			return c.Name, nil
+		}
+	}
+	if on == "" {
+		return "here", nil
+	}
+	return "", cmp.Or(err, fmt.Errorf("no computer called %q does tasks for this project; `colony where` shows them, `colony computer` adds one", on))
 }
 
-func github(repo string) bool {
-	s, _ := git(repo, "config", "remote.origin.url")
-	return strings.Contains(s, "github.com")
-}
+func github(repo string) bool { return strings.Contains(address(repo), "github.com") }
 
 // elsewhere is a failure that another login may not have.
 type elsewhere string
@@ -142,6 +166,9 @@ func (e elsewhere) Error() string { return string(e) }
 
 // try gives the task to a login, and to the next one when that one has no room after all.
 func (j *Job) try(out io.Writer) (err error) {
+	if j.away() {
+		return j.follow(out)
+	}
 	tried := map[string]bool{}
 	if j.URL != "" { // its cloud session may have gone on without us
 		j.State = "running"
@@ -163,8 +190,10 @@ func (j *Job) try(out io.Writer) (err error) {
 			j.State = "waiting" // it gives its place to others while it looks for a new one
 			j.save()
 		}
-		l, p, none := j.pick(tried)
-		if none != nil && err != nil {
+		l, none := j.pick(tried)
+		if halted(j.ID) {
+			return errStopped
+		} else if none != nil && err != nil {
 			return fmt.Errorf("%v. The last one: %v. `colony again %s` goes on from there", none, err, j.ID)
 		} else if none != nil {
 			return none
@@ -173,7 +202,7 @@ func (j *Job) try(out io.Writer) (err error) {
 		if j.Where == "cloud" {
 			err = j.cloud(l, out)
 		} else {
-			err = j.work(l, p, out)
+			err = j.work(l, out)
 		}
 		if err == nil {
 			return nil
@@ -181,25 +210,17 @@ func (j *Job) try(out io.Writer) (err error) {
 	}
 }
 
-// pick waits until a login and a place are free and takes them.
-func (j *Job) pick(tried map[string]bool) (l Login, p Place, err error) {
-	for ; ; time.Sleep(3 * time.Second) {
+// pick waits until a login and a place on this computer are free and takes them.
+func (j *Job) pick(tried map[string]bool) (l Login, err error) {
+	for ; !halted(j.ID); time.Sleep(3 * time.Second) {
 		ls, c := logins(10*time.Minute), config()
 		if len(ls) == 0 {
-			return l, p, fmt.Errorf("Colony knows no login yet: colony setup")
-		}
-		if j.Where == "" { // no GitHub: the least busy computer
-			_, at := running()
-			p = freest(c.Computers, at)
-		} else if j.Where != "cloud" {
-			if p, err = named(j.Where, c.Computers); err != nil {
-				return l, p, err
-			}
+			return l, fmt.Errorf("Colony knows no login yet: colony setup")
 		}
 		full := false
 		locked(func() {
 			on, at := running()
-			if full = p.Name == "here" && at["here"] >= slots; full {
+			if full = j.Where == "here" && at["here"] >= slots; full {
 				return
 			}
 			for _, x := range rank(ls, on, time.Now()) {
@@ -211,33 +232,27 @@ func (j *Job) pick(tried map[string]bool) (l Login, p Place, err error) {
 					continue
 				}
 				l, full = x, false
-				j.Login, j.Where, j.State = x.Name, cmp.Or(p.Name, j.Where), "running"
+				j.Login, j.State = x.Name, "running"
 				j.save()
 				return
 			}
 		})
 		if l.Name != "" {
-			return l, p, nil
+			return l, nil
 		} else if !full {
-			return l, p, fmt.Errorf("no login has room for this now; `colony where` shows when")
+			return l, fmt.Errorf("no login has room for this now; `colony where` shows when")
 		}
 	}
-}
-
-func named(n string, others []Place) (Place, error) {
-	for _, p := range append([]Place{here()}, others...) {
-		if p.Name == n {
-			return p, nil
-		}
-	}
-	return Place{}, fmt.Errorf("there is no computer called %q; `colony where` shows them", n)
+	return l, nil
 }
 
 func (j *Job) finish(err error, out io.Writer) {
 	j.Ended, j.State = time.Now(), "done"
 	if err != nil {
-		if j.State = "failed"; j.URL != "" {
-			j.State = "left" // its cloud session is still there
+		if j.State = "failed"; errors.Is(err, errStopped) {
+			j.State = "stopped"
+		} else if j.URL != "" || j.away() && j.Order != "" {
+			j.State = "left" // it may still go on there
 		}
 		if j.save(); j.Answer != "" {
 			fmt.Fprintf(out, "\n%s\n", j.Answer) // its work did not come home, but this did
@@ -254,7 +269,7 @@ func (j *Job) finish(err error, out io.Writer) {
 	if err != nil {
 		came += " (" + err.Error() + ")"
 	}
-	fmt.Fprintf(out, "\n%s is done after %s (%s, login %s), %s\n\n%s\n", j.ID, j.took(), j.Where, j.Login, came, j.Answer)
+	fmt.Fprintf(out, "\n%s is done after %s (%s), %s\n\n%s\n", j.ID, j.took(), j.place(), came, j.Answer)
 }
 
 func (j *Job) took() time.Duration {
@@ -265,10 +280,14 @@ func (j *Job) took() time.Duration {
 	return end.Sub(j.Started).Round(time.Second)
 }
 
-// drop removes a task's copy and its branches, here and on GitHub. A copy with work that is not committed stops it.
+// drop removes a task's copy and its branches, everywhere. A copy here with work that is not committed stops it.
 func (j *Job) drop() error {
-	if p, err := named(j.Where, config().Computers); err == nil {
-		if err := p.clean(j); err != nil {
+	if j.Where == "here" {
+		if err := j.clean(); err != nil {
+			return err
+		}
+	} else if j.away() && j.State != "done" {
+		if err := cmp.Or(j.over(), j.send("drop", "")); err != nil {
 			return err
 		}
 	}
@@ -277,30 +296,39 @@ func (j *Job) drop() error {
 			return err
 		}
 	}
-	if j.Where != "cloud" {
+	if j.Where == "here" {
 		return nil
 	}
-	there, err := git(j.Repo, "ls-remote", "origin", "refs/heads/colony/"+j.ID+"*") // one for each login that worked on it
-	if refs := regexp.MustCompile(`refs/\S+`).FindAllString(there, -1); len(refs) > 0 {
-		_, err = git(j.Repo, append([]string{"push", "-q", "--no-verify", "origin", "--delete"}, refs...)...)
+	left, err := git(j.Repo, "ls-remote", "origin", "refs/heads/colony/"+j.ID+"*") // one for each login that worked on it
+	if refs := regexp.MustCompile(`refs/\S+`).FindAllString(left, -1); len(refs) > 0 {
+		err = push(j.Repo, append([]string{"origin", "--delete"}, refs...)...)
 	}
 	return err
 }
 
 func (j *Job) stop(out io.Writer) error {
-	if j.State != "running" && j.State != "waiting" {
+	if j.State != "running" && j.State != "waiting" && !(j.away() && j.Order != "") {
 		return fmt.Errorf("%s is %s", j.ID, j.State)
 	}
-	if err := syscall.Kill(j.Pid, syscall.SIGTERM); err != nil {
-		return err
+	if j.State != "left" {
+		if err := syscall.Kill(j.Pid, syscall.SIGTERM); err != nil {
+			return err
+		}
 	}
 	defer hold(j.lock(), syscall.LOCK_EX).Close() // now its colony has ended
-	if now, err := find(j.ID); err != nil || now.State == "done" {
+	now, err := find(j.ID)
+	if err != nil || now.State == "done" {
+		return err
+	}
+	*j = *now
+	if err := j.over(); err != nil {
 		return err
 	}
 	j.Ended, j.State = time.Now(), "stopped"
 	j.save()
-	if j.URL != "" {
+	if j.away() {
+		fmt.Fprintf(out, "%s ends it and keeps what is there; `colony again %s` goes on with it\n", j.Where, j.ID)
+	} else if j.URL != "" {
 		fmt.Fprintln(out, "Colony no longer waits for it. The cloud session itself goes on until you end it: "+j.URL)
 	}
 	return nil
@@ -313,26 +341,27 @@ func (j *Job) forget() {
 	}
 }
 
-const order = `%s
+const assignment = `%s
 
 You work alone on this, in a copy of the project on the branch %s. Nobody can answer a question: decide it yourself and say so at the end. Commit your work on this branch and leave every other branch alone. %s`
 
 const goOn = "\n\nSomebody began this and had to stop. Look at git log, git status and the files first, and go on from there."
 
-// work does the task with a second Claude Code on one of the person's computers. What a login that ran out has written
-// stays in the copy, and the next login goes on from it.
-func (j *Job) work(l Login, p Place, out io.Writer) error {
-	text := fmt.Sprintf(order, j.Task, j.Branch, "Push nothing. Your last message is the answer: what changed, what you tried, what is open, in a few lines.")
-	if _, err := p.sh("test -d " + quote(p.tree(j))); err == nil {
-		p.end(j) // whoever began it may still write there
-		text += goOn
-	} else if err := p.copy(j); err != nil {
+// work does the task with a second Claude Code on this computer. What a login that ran out has written stays in the
+// copy, and the next login goes on from it.
+func (j *Job) work(l Login, out io.Writer) error {
+	begun := there(j.tree())
+	if begun {
+		j.end() // whoever began it may still write there
+	} else if b, err := j.copy(); err != nil {
 		return err
+	} else {
+		begun = b
 	}
-	line := fmt.Sprintf("cd %s && mkdir -p ../tmp && echo $$ > ../pid && %sTMPDIR=%s exec %s", quote(p.tree(j)), l.there(p), quote(p.work(j, "tmp")),
-		quote("claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", config().Mode, "--model", j.model()))
-	c := p.command(context.Background(), line)
-	c.Env, c.Stdin = l.env(), strings.NewReader(text)
+	line := fmt.Sprintf("cd %s && mkdir -p ../tmp && echo $$ > ../pid && TMPDIR=%s exec %s", quote(j.tree()), quote(j.dir("tmp")),
+		quote("claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", config().Mode, "--model", j.model()))
+	c := exec.Command("sh", "-c", line)
+	c.Env, c.WaitDelay = l.env(), 5*time.Second // what it started may outlive it and keep its output open
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	log, err := os.Create(home("jobs", j.ID+"."+l.Name+".jsonl"))
 	if err != nil {
@@ -341,26 +370,53 @@ func (j *Job) work(l Login, p Place, out io.Writer) error {
 	defer log.Close()
 	c.Stderr = log
 	pipe, _ := c.StdoutPipe()
-	workers.Store(j, p)
-	defer workers.Delete(j)
+	in, _ := c.StdinPipe()
+	workers.Store(j.ID, in)
+	defer workers.Delete(j.ID)
 	if err := c.Start(); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "%s runs (%s, login %s)\n", j.ID, p.Name, l.Name)
-	answer, failed := l.listen(io.TeeReader(pipe, log))
+	fmt.Fprintf(out, "%s runs (%s)\n", j.ID, j.place())
+	text := fmt.Sprintf(assignment, j.Task, j.Branch, "Push nothing. Your last message is the answer: what changed, what you tried, what is open, in a few lines.")
+	if said, _ := os.ReadFile(j.dir("said")); len(said) > 0 {
+		text += "\n\nSince then the person has said:\n" + string(said)
+	}
+	if begun {
+		text += goOn
+	}
+	say(in, text)
+	answer, failed := l.listen(io.TeeReader(pipe, log), in)
 	c.Wait()
 	if failed {
 		return elsewhere("stopped before the end: " + short(answer))
 	}
 	j.Answer = answer
-	return p.back(j)
+	return j.back()
+}
+
+// say gives a message to a Claude Code that reads them one line at a time, also while it works.
+func say(to io.Writer, text string) {
+	b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]string{"role": "user", "content": text}})
+	to.Write(append(b, '\n'))
+}
+
+// hear passes a message on to a task that is at work, and keeps it for a login that goes on with the task later.
+func (j *Job) hear(text string) {
+	if f, err := os.OpenFile(j.dir("said"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		fmt.Fprintf(f, "- %s\n", text)
+		f.Close()
+	}
+	if in, ok := workers.Load(j.ID); ok {
+		say(in.(io.Writer), text)
+	}
 }
 
 func (j *Job) model() string { return cmp.Or(j.Asked.Model, config().Model) }
 
 var (
-	workers sync.Map // the tasks at work on computers, each with its Place
-	ending  atomic.Bool
+	workers    sync.Map // the tasks at work on this computer, each with the input of its Claude Code
+	ending     atomic.Bool
+	errStopped = errors.New("it was stopped")
 )
 
 // watch ends the workers together with us, also when somebody presses Ctrl-C or closes the chat.
@@ -371,8 +427,8 @@ var watch = sync.OnceFunc(func() {
 		<-c
 		ending.Store(true)
 		var wait sync.WaitGroup
-		workers.Range(func(j, p any) bool {
-			wait.Go(func() { p.(Place).end(j.(*Job)) })
+		workers.Range(func(id, _ any) bool {
+			wait.Go((&Job{ID: id.(string)}).end)
 			return true
 		})
 		wait.Wait()
@@ -381,7 +437,8 @@ var watch = sync.OnceFunc(func() {
 })
 
 // listen follows what a Claude Code writes and returns its last words. A login that is refused gets no work until then.
-func (l Login) listen(r io.Reader) (answer string, failed bool) {
+// After an answer it gets no more messages, and ends when it has answered those that came before.
+func (l Login) listen(r io.Reader, input io.Closer) (answer string, failed bool) {
 	failed = true
 	in := bufio.NewReader(r)
 	for {
@@ -398,6 +455,7 @@ func (l Login) listen(r io.Reader) (answer string, failed bool) {
 		switch {
 		case e.Type == "result":
 			answer, failed = e.Result, e.IsError
+			input.Close()
 		case e.Type == "rate_limit_event" && e.Limit.Status == "rejected":
 			l.refuse(time.Unix(e.Limit.ResetsAt, 0))
 		}
@@ -415,34 +473,25 @@ func (j *Job) cloud(l Login, out io.Writer) error {
 	if j.URL != "" { // the login before this one ran out; its session may wake up again, so this one gets its own branch
 		branch, from, more = j.Branch+"-2", "refs/remotes/origin/"+j.Branch, goOn
 	}
-	text := fmt.Sprintf(order, j.Task, branch, "Begin with `git fetch origin "+branch+" && git checkout "+branch+"`. "+
+	text := fmt.Sprintf(assignment, j.Task, branch, "Begin with `git fetch origin "+branch+" && git checkout "+branch+"`. "+
 		"Push to this branch after each step. When all is done, push one last empty commit to it (`git commit --allow-empty`): "+
 		"its first line is `"+mark+"`, then an empty line, then your answer: what changed, what you tried, what is open, in a few lines."+more)
 	if err := l.trust(j.Repo); err != nil {
 		return elsewhere(err.Error())
 	}
-	if err := j.push(from, branch); err != nil {
+	if err := push(j.Repo, "origin", from+":refs/heads/"+branch); err != nil {
 		return fmt.Errorf("GitHub did not take the branch: %w", err)
 	}
 	said := l.terminal(j.Repo, j.model(), text)
 	url := page.FindString(said)
 	if url == "" {
-		git(j.Repo, "push", "-q", "--no-verify", "origin", "--delete", "refs/heads/"+branch)
+		push(j.Repo, "origin", "--delete", "refs/heads/"+branch)
 		return elsewhere("the cloud did not start: " + short(said))
 	}
 	j.Branch, j.URL = branch, url
 	j.save()
-	fmt.Fprintf(out, "%s runs (cloud, login %s): %s\n", j.ID, l.Name, j.URL)
+	fmt.Fprintf(out, "%s runs (%s): %s\n", j.ID, j.place(), j.URL)
 	return j.wait(l)
-}
-
-// push takes turns: when several tasks start from work that GitHub does not have yet, only the first one uploads it.
-func (j *Job) push(from, branch string) error {
-	if l := hold("git.lock", syscall.LOCK_EX); l != nil {
-		defer l.Close()
-	}
-	_, err := git(j.Repo, "-c", "http.postBuffer=200000000", "push", "-q", "--no-verify", "origin", from+":refs/heads/"+branch)
-	return err
 }
 
 var page = regexp.MustCompile(`https://claude\.ai/code/session_\w+`)
@@ -479,14 +528,11 @@ var patience, look, fresh = 2 * time.Hour, 5 * time.Second, time.Minute
 func (j *Job) wait(l Login) error {
 	last, since, asked := "", time.Now(), time.Now()
 	for ; ; time.Sleep(look) {
-		s, _ := git(j.Repo, "ls-remote", "origin", "refs/heads/"+j.Branch)
-		if at, _, ok := strings.Cut(s, "\t"); ok && at != last {
-			if _, err := git(j.Repo, "fetch", "-q", "origin", "+refs/heads/"+j.Branch+":refs/remotes/origin/"+j.Branch); err == nil {
-				last, since = at, time.Now()
-				if m, _ := git(j.Repo, "log", "-1", "--format=%B", at); strings.HasPrefix(m, mark) {
-					return j.home(at, m)
-				}
-			}
+		at, done, err := j.came()
+		if done {
+			return err
+		} else if at != last {
+			last, since = at, time.Now()
 		}
 		if time.Since(since) > patience {
 			return fmt.Errorf("it has pushed nothing for %v and may wait for an answer. See %s, answer with `colony tell %s \"...\"`, wait on with `colony again %[3]s`",
@@ -500,6 +546,20 @@ func (j *Job) wait(l Login) error {
 	}
 }
 
+// came fetches the task's branch, and what else is asked for, and looks whether its last commit says that all is done.
+// Then it brings the work home.
+func (j *Job) came(more ...string) (at string, done bool, err error) {
+	branch := "refs/remotes/origin/" + j.Branch
+	git(j.Repo, append([]string{"fetch", "-q", "--no-tags", "origin", "+refs/heads/" + j.Branch + "*:" + branch + "*"}, more...)...)
+	if at, err = git(j.Repo, "rev-parse", "-q", "--verify", branch); err != nil {
+		return "", false, nil // nothing yet
+	}
+	if m, _ := git(j.Repo, "log", "-1", "--format=%B", at); strings.HasPrefix(m, mark) {
+		return at, true, j.home(at, m)
+	}
+	return at, false, nil
+}
+
 // home takes the answer out of the last commit from the cloud and gives the work a branch here.
 func (j *Job) home(at, message string) error {
 	answer, _, _ := strings.Cut(message, "\n\nCo-Authored-By:")
@@ -508,7 +568,7 @@ func (j *Job) home(at, message string) error {
 		at += "^" // it is empty, as it should be, so the branch goes without it
 	}
 	if _, err := git(j.Repo, "branch", "-f", j.Branch, at); err != nil {
-		return fmt.Errorf("the work is on GitHub in %s, but the branch here cannot follow: %w", j.Branch, err)
+		return fmt.Errorf("the work is on the remote in %s, but the branch here cannot follow: %w", j.Branch, err)
 	}
 	return nil
 }
@@ -524,6 +584,12 @@ func (l Login) empty() bool {
 }
 
 func (j *Job) tell(text string) error {
+	if text == "" {
+		return fmt.Errorf("which message?")
+	}
+	if j.away() && j.Order != "" {
+		return j.send("tell", text)
+	}
 	for _, l := range config().Logins {
 		if l.Name == j.Login && j.URL != "" {
 			if s := string(l.ask("-p", text, "--cloud", filepath.Base(j.URL), "--output-format", "json")); !strings.Contains(s, `"ok":true`) {
@@ -532,7 +598,7 @@ func (j *Job) tell(text string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("only a task in the cloud can get a message")
+	return fmt.Errorf("only a task in the cloud or on another computer can get a message")
 }
 
 var codes = regexp.MustCompile("\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)|\x1b[\\[(][0-9;?<>=]*[a-zA-Z]|[\x00-\x08\x0e-\x1f]")

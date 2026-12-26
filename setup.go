@@ -2,10 +2,8 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,13 +19,26 @@ var keys = bufio.NewReader(os.Stdin)
 
 func question(q string) string {
 	fmt.Print(q + " ")
-	s, _ := keys.ReadString('\n')
+	s, err := keys.ReadString('\n')
+	if err != nil {
+		fail(fmt.Errorf("\nnobody is there to answer"))
+	}
 	return strings.TrimSpace(s)
 }
 
-func yes(q string) bool {
-	s := strings.ToLower(question(q + " [Y/n]"))
-	return s == "" || strings.HasPrefix(s, "y")
+func terminal() bool {
+	in, err := os.Stdin.Stat()
+	null, _ := os.Stat(os.DevNull)
+	return err == nil && in.Mode()&os.ModeCharDevice != 0 && !os.SameFile(in, null)
+}
+
+// yes asks a question that Enter answers in the usual way. Where nobody can answer it is no.
+func yes(q string, usual bool) bool {
+	if !terminal() {
+		return false
+	}
+	s := strings.ToLower(question(q + map[bool]string{true: " [Y/n]", false: " [y/N]"}[usual]))
+	return s == "" && usual || strings.HasPrefix(s, "y")
 }
 
 func attached(env []string, dir, name string, args ...string) error {
@@ -36,12 +47,19 @@ func attached(env []string, dir, name string, args ...string) error {
 	return c.Run()
 }
 
-// setup asks for what Colony cannot know. Everything it asks can be answered with Enter.
-func setup() error {
-	if i, err := os.Stdin.Stat(); err != nil || i.Mode()&os.ModeCharDevice == 0 {
-		return fmt.Errorf("`colony setup` asks a few questions, so run it in a terminal")
+// claude makes sure that Claude Code is there.
+func claude() error {
+	if _, err := exec.LookPath("claude"); err == nil {
+		return nil
 	}
-	c := config()
+	if yes("Claude Code is missing. Install it with Anthropic's installer?", true) {
+		return attached(os.Environ(), "", "sh", "-c", "curl -fsSL https://claude.ai/install.sh | bash")
+	}
+	return fmt.Errorf("Claude Code is not installed: https://code.claude.com/docs/en/setup")
+}
+
+// known finds the logins on this computer and asks which of them Colony may use. It is false when there is none.
+func known() bool {
 	all := folders()
 	in := make([]status, len(all))
 	var wait sync.WaitGroup
@@ -59,10 +77,22 @@ func setup() error {
 	}
 	if len(signed) == 0 {
 		fmt.Println("  none yet")
-	} else {
-		c.Logins = choose(signed, question("Which may Colony use? Enter for all, or numbers such as 1 3:"))
-		save("config.json", c)
+		return false
 	}
+	c := config()
+	if c.Logins = signed; len(signed) > 1 && terminal() {
+		c.Logins = choose(signed, question("Which may Colony use? Enter for all, or numbers such as 1 3:"))
+	}
+	save("config.json", c)
+	return true
+}
+
+// setup asks for what Colony cannot know. Everything it asks can be answered with Enter.
+func setup() error {
+	if !terminal() {
+		return fmt.Errorf("`colony setup` asks a few questions, so run it in a terminal")
+	}
+	known()
 	for {
 		n := question("Add another login? A name for it, such as work, or Enter to go on:")
 		if n == "" {
@@ -75,16 +105,12 @@ func setup() error {
 	if len(config().Logins) == 0 {
 		return fmt.Errorf("Colony needs at least one login")
 	}
-	for {
-		at := question("Add another computer? Its address for ssh, such as me@studio.local, or Enter to go on:")
-		if at == "" {
-			break
-		}
-		if err := addComputer(at); err != nil {
+	if yes("Add another computer?", false) {
+		if err := computer(); err != nil {
 			fmt.Println(err)
 		}
 	}
-	c = config()
+	c := config()
 	now := "no"
 	if c.Mode == free {
 		now = "yes"
@@ -98,7 +124,7 @@ func setup() error {
 		fmt.Println("Done. In the folder of a project, `colony` opens a chat.")
 		return nil
 	}
-	if yes("\nDo one tiny task in every place now, to see that all works? It takes a minute or two.") {
+	if yes("\nDo one tiny task in every place now, to see that all works? It takes a minute or two.", true) {
 		return check()
 	}
 	return nil
@@ -129,7 +155,7 @@ func choose(all []Login, answer string) []Login {
 }
 
 func signIn(n string) error {
-	if !regexp.MustCompile(`^[a-z0-9-]+$`).MatchString(n) {
+	if !names.MatchString(n) {
 		return fmt.Errorf("a name has small letters, digits and -")
 	}
 	u, _ := os.UserHomeDir()
@@ -144,63 +170,11 @@ func signIn(n string) error {
 	if !slices.ContainsFunc(c.Logins, func(x Login) bool { return x.Name == n }) {
 		c.Logins = append(c.Logins, l)
 		save("config.json", c)
+		if one := c.Logins[0]; one.Name != n && yes("Use the settings and skills of "+one.Name+" there too?", true) {
+			fmt.Println(share(one, l))
+		}
 	}
 	logins(0)
-	return nil
-}
-
-// nameOf shortens me@studio.local to studio, unless that already means something else.
-func nameOf(at string, others []Place) string {
-	host := at[strings.LastIndex(at, "@")+1:]
-	n, _, _ := strings.Cut(host, ".")
-	taken := func(p Place) bool { return p.Name == n && p.At != at }
-	if net.ParseIP(host) != nil || n == "here" || n == "cloud" || slices.ContainsFunc(others, taken) {
-		return at
-	}
-	return n
-}
-
-// addComputer prepares another computer over ssh: Claude Code, and each login once.
-func addComputer(at string) error {
-	p := Place{At: at, Name: nameOf(at, config().Computers)}
-	if _, err := p.sh("true"); err != nil {
-		fmt.Printf("ssh does not get in yet: %v\nOn that computer ssh must be on (on a Mac: System Settings, General, Sharing, Remote Login).\n", err)
-		if !yes("Let this computer in with your key now? It asks for your password there once.") {
-			return nil
-		}
-		if err := attached(os.Environ(), "", "ssh-copy-id", at); err != nil {
-			return fmt.Errorf("%s did not take the key: %v", at, err)
-		}
-	}
-	root, err := p.sh(`echo "$HOME/.local/share/colony"`)
-	if err != nil {
-		return err
-	}
-	p.Root = root
-	if _, err := p.sh("command -v git"); err != nil {
-		return fmt.Errorf("git is missing on %s", p.Name)
-	}
-	if _, err := p.sh("command -v claude"); err != nil {
-		if !yes("Claude Code is missing on " + p.Name + ". Install it there with Anthropic's installer?") {
-			return nil
-		}
-		if err := attached(os.Environ(), "", "ssh", at, "curl -fsSL https://claude.ai/install.sh | bash"); err != nil {
-			return err
-		}
-	}
-	for _, l := range config().Logins {
-		var there status
-		if s, _ := p.sh(l.there(p) + "claude auth status"); json.Unmarshal([]byte(s), &there) == nil && there.in() {
-			continue
-		}
-		fmt.Printf("\nSign in to %s on %s:\n", l.Name, p.Name)
-		if err := attached(os.Environ(), "", "ssh", "-t", at, path+l.there(p)+"claude auth login"); err != nil {
-			return fmt.Errorf("the sign-in there did not work: %v", err)
-		}
-	}
-	c := config()
-	c.Computers = append(slices.DeleteFunc(c.Computers, func(x Place) bool { return x.Name == p.Name }), p)
-	save("config.json", c)
 	return nil
 }
 
@@ -216,8 +190,11 @@ func check() error {
 		return fmt.Errorf("Colony knows no login yet: colony setup")
 	}
 	tests := []options{{On: "here"}}
-	for _, p := range c.Computers {
-		tests = append(tests, options{On: p.Name})
+	others, _ := computers(repo)
+	for _, o := range others {
+		if o.awake() {
+			tests = append(tests, options{On: o.Name})
+		}
 	}
 	if github(repo) {
 		for _, l := range c.Logins {
@@ -235,9 +212,9 @@ func check() error {
 			defer one.Unlock()
 			if err != nil {
 				bad++
-				fmt.Printf("NO   %-8s %-12s %v\n", o.On, o.Login, err)
+				fmt.Printf("NO   %-12s %-12s %v\n", o.On, o.Login, err)
 			} else {
-				fmt.Printf("ok   %-8s %-12s %3.0f s   %s\n", o.On, j.Login, time.Since(begin).Seconds(), title(j.Answer))
+				fmt.Printf("ok   %-12s %-12s %3.0f s   %s\n", o.On, j.Login, time.Since(begin).Seconds(), title(j.Answer))
 			}
 			if j != nil && j.drop() == nil {
 				j.forget()

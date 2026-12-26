@@ -1,0 +1,81 @@
+name: Test and release
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: test -z "$(gofmt -l .)" && go vet . && go test -race .
+
+  # Colony runs on Windows inside WSL, so that is where it is tested.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          additional-packages: git curl procps
+      - name: Build the tests for Linux
+        run: go test -c -o colony.test .
+        env:
+          GOOS: linux
+          CGO_ENABLED: 0
+      - name: Run them in WSL
+        shell: wsl-bash {0}
+        run: |
+          cp -r . ~/colony && cd ~/colony && chmod +x colony.test testdata/bin/* && ./colony.test
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build
+        env:
+          CGO_ENABLED: 0
+          OUT: ${{ runner.temp }}/release
+        run: |
+          for system in darwin linux; do for chip in arm64 amd64; do
+            GOOS=$system GOARCH=$chip go build -trimpath -ldflags=-s -o "$OUT/colony-$system-$chip" .
+          done; done
+          test "$("$OUT/colony-linux-amd64" version)" = "colony $GITHUB_REF_NAME"
+          cd "$OUT" && sha256sum colony-* > checksums.txt && cat checksums.txt
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUT: ${{ runner.temp }}/release
+        run: gh release create "$GITHUB_REF_NAME" "$OUT"/* --verify-tag --generate-notes

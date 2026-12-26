@@ -2,10 +2,16 @@
 
 A small Go program without packages from others. Keep it small: the one before it grew to 22,000 lines and was given up.
 
-- `main.go` commands and opening the chat, `logins.go` usage and ranking, `places.go` this computer and ssh,
-  `jobs.go` one task from start to end, `setup.go` onboarding, `store.go` files and locks.
+- `main.go` commands and opening the chat, `logins.go` usage and ranking, `jobs.go` one task from start to end,
+  `copy.go` the copy it works in, `setup.go` onboarding, `share.go` the settings of one login for another, `store.go`
+  files and locks. For other computers: `order.go` the side that gives tasks, `lend.go` the side that does them,
+  `autostart.go` its start with the computer. `install.sh` is for people without Go.
 - Nothing here may ask a model. Rules decide, and a rule that is not obvious says why in one line.
 - Work must never be lost. Remove a copy or a branch only when git has said that its work is somewhere else; an error is
   not an answer.
-- `go vet . && go test -race .` before each commit. The tests use stand-ins in `testdata/bin` for `claude` and `ssh`.
+- A computer that lends itself runs only what one of its known keys has signed: for this project, for this computer,
+  once. `open` in `lend.go` is the one place that decides it. Whatever changes there needs a test that tries to get past.
+- `go vet . && go test -race .` before each commit. The tests use stand-ins in `testdata/bin` for `claude` and for what
+  starts programs with the computer, so that no test reaches a real login or the real system.
+- Tag `v1.2.3` on `main` and GitHub builds and releases it; `install.sh` takes the newest release.
 - Tests, reviews and the like belong to each project's own CLAUDE.md, not here.

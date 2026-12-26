@@ -30,8 +30,8 @@ the cloud did it"
 		git push -q origin "$branch"
 	) >/dev/null 2>&1 &
 	;;
-"-p --output-format stream-json --verbose --permission-mode auto --model opus")
-	cat > "$TMPDIR/order"
+"-p --input-format stream-json --output-format stream-json --verbose --permission-mode auto --model opus")
+	IFS= read -r line; printf '%s\n' "$line" > "$TMPDIR/order"
 	asked() { grep -q "$1" "$TMPDIR/order"; }
 	basename "$d" >> who.txt
 	if [ -e "$d/limit" ]; then
@@ -42,6 +42,7 @@ the cloud did it"
 	fi
 	sleep "${FAKE_WORK:-0}"
 	asked "had to stop" && echo again >> who.txt
+	asked "Wait for a word" && IFS= read -r line && printf '%s\n' "$line" >> heard.txt
 	asked "Change no file" && rm who.txt
 	asked "List the packages" && ls -d node_modules web/node_modules .venv > packages.txt 2>/dev/null
 	asked "Leave the branch" && git checkout -q --detach && git add . && git commit -qnm away

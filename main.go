@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -18,20 +19,23 @@ import (
 const help = `colony                     open Claude Code here, on the login with the most room
 colony -c                  go on with the last chat of this folder
 colony setup               choose logins, add one, add a computer
+colony computer            print the line that adds another computer to this project
+colony lend                on that computer: do tasks for this one; "colony lend off" ends it
 colony check               do one tiny task in every place, to see that all works
-colony where               what is left on each login, how busy each computer is
+colony where               what is left on each login, and what each computer does
 colony login <name>        sign in again, or add a login
+colony version
 
 What the chat uses:
 colony run "task"          do a task beside the chat, on a branch of its own; ends when the task is done
-    --on <place>           cloud, here, or a computer; without it the cloud for a project on GitHub, else the least busy
+    --on <place>           cloud, here, or a computer; without it the cloud for a project on GitHub, else here while there is room
     --login <name>         without it the login with the most room
     --model <name>         without it the one in Colony's settings, the newest Opus
 colony jobs                the tasks of this project
-colony tell <task> "..."   give a task in the cloud a message
+colony tell <task> "..."   give a task in the cloud or on another computer a message
 colony again <task>        go on with a task that ended early, from where it stood
 colony stop <task>         end a task
-colony drop <task>         remove its copy and its branch, here and on GitHub
+colony drop <task>         remove its copy and its branch, everywhere
 `
 
 func main() {
@@ -39,12 +43,18 @@ func main() {
 	if len(args) > 1 && (args[1] == "--help" || args[1] == "-h") {
 		args = args[1:]
 	}
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") && args[0] != "--help" && args[0] != "-h" {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") && !slices.Contains([]string{"--help", "-h", "--version"}, args[0]) {
 		fail(open(args))
 		return
 	}
 	text := func(from int) string { return strings.TrimSpace(strings.Join(args[min(from, len(args)):], " ")) }
-	task := func() *Job { j, err := find(append(args, "")[1]); fail(err); return j }
+	task := func() *Job {
+		j, err := find(append(args, "")[1])
+		if fail(err); j.lent() {
+			fail(fmt.Errorf("another computer gave this task, so that one decides about it"))
+		}
+		return j
+	}
 	switch args[0] {
 	case "run":
 		o, t, err := request(args[1:])
@@ -79,12 +89,19 @@ func main() {
 			if j.Repo != repo {
 				continue
 			}
-			fmt.Printf("%-8s %7v  %-8s %-12s %s  %s\n", j.State, j.took(), j.Where, j.Login, j.ID, j.URL)
+			fmt.Printf("%-8s %7v  %-12s %-12s %s  %s\n", j.State, j.took(), j.Where, j.Login, j.ID, j.URL)
 		}
 	case "where":
 		where(os.Stdout)
 	case "setup":
 		fail(setup())
+	case "computer":
+		fail(computer())
+	case "lend":
+		fail(lend(text(1)))
+	case "version", "--version":
+		i, _ := debug.ReadBuildInfo()
+		fmt.Println("colony", i.Main.Version)
 	case "check":
 		fail(check())
 	case "login":
@@ -136,15 +153,18 @@ The person opened you with Colony. Besides your own tools you can hand tasks to 
 Call it with run_in_background: you hear when the task ends, and the output says what came out and on which branch. Put a long task into a file and give it with <. Whoever does the task sees neither this chat nor uncommitted files, so write down all they need.
 
 - Hand over what stands on its own and takes more than a few minutes, several at once when they touch different files. Do small things yourself, and what needs this chat.
-- Without --on a project on GitHub goes to the cloud, which is right for most tasks. Take --on here when a task needs something that only this computer has, such as a database, a sign-in or files outside git.
+- Without --on a project on GitHub goes to the cloud, which is right for most tasks. Take --on here when a task needs something that only this computer has, such as a database, a sign-in or files outside git, and --on with the name of another computer when the person wants it there.
 - When a task is done, say in a few words what came out. Bring its branch in when the person says so, then ` + "`%[1]s drop <task>`" + `.
 - ` + "`%[1]s where`" + ` shows logins and computers, ` + "`%[1]s jobs`" + ` the tasks, ` + "`%[1]s help`" + ` the rest.`
 
 // open becomes Claude Code: after its last line nothing of Colony is left on the screen or in memory.
 func open(args []string) error {
+	if err := claude(); err != nil {
+		return err
+	}
 	bin, err := exec.LookPath("claude")
 	if err != nil {
-		return fmt.Errorf("Claude Code is not installed: https://code.claude.com/docs/en/setup")
+		return err
 	}
 	if len(config().Logins) == 0 {
 		if err := setup(); err != nil {
@@ -202,7 +222,7 @@ func open(args []string) error {
 func leftover(wd string) (s string) {
 	repo, _ := project(wd)
 	for _, j := range jobs() {
-		if j.State == "left" && j.Repo == repo && time.Since(j.Started) < 7*24*time.Hour {
+		if j.State == "left" && j.Repo == repo && !j.lent() && time.Since(j.Started) < 7*24*time.Hour {
 			s += fmt.Sprintf("\n- Nobody waits for the task %s any more (%s, %s). `again %[1]s` in the background goes on with it.", j.ID, j.Where, title(j.Task))
 		}
 	}
@@ -210,18 +230,18 @@ func leftover(wd string) (s string) {
 }
 
 func where(out io.Writer) {
-	ls, c := logins(2*time.Minute), config()
+	ls := logins(2 * time.Minute)
 	on, at := running()
 	now := time.Now()
 	sort.SliceStable(ls, func(a, b int) bool { return ls[a].room(on[ls[a].Name], now) > ls[b].room(on[ls[b].Name], now) })
 	for _, l := range ls {
 		fmt.Fprintf(out, "%v   %d running\n", l, on[l.Name])
 	}
-	for _, p := range append([]Place{here()}, c.Computers...) {
-		if b, ok := p.busy(); ok {
-			fmt.Fprintf(out, "%-12s %3.0f%% busy   %d running\n", p.Name, b*100, at[p.Name])
-		} else {
-			fmt.Fprintf(out, "%-12s does not answer\n", p.Name)
-		}
+	fmt.Fprintf(out, "%-12s %d running, room for %d\n", "here", at["here"], max(0, slots-at["here"]))
+	wd, _ := os.Getwd()
+	repo, _ := project(wd)
+	others, _ := computers(repo)
+	for _, c := range others {
+		fmt.Fprintf(out, "%-12s %s, heard of %v ago\n", c.Name, c.Says, time.Since(c.Heard).Round(time.Minute))
 	}
 }
