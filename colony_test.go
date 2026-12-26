@@ -317,6 +317,14 @@ func TestCloud(t *testing.T) {
 	if j, _ = must(t, "Add a line", options{Login: "c"}); show(t, j, "cloud.txt") != j.Branch {
 		t.Error("the work was in the last commit, and is gone")
 	}
+
+	put(dir("c"), "forgets", "") // so nothing comes for a while
+	if _, err := git(j.Repo, "commit", "-q", "--no-verify", "--allow-empty", "-m", mark, "-m", "what another task said"); err != nil {
+		t.Fatal(err)
+	}
+	if j, _ = must(t, "Add a line", options{Login: "c"}); j.Answer != "the cloud did it" {
+		t.Error("it began where another task ended, and took that end for its own:", j.Answer)
+	}
 }
 
 func TestCloudForgets(t *testing.T) {

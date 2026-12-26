@@ -570,7 +570,7 @@ func (j *Job) came(more ...string) (at string, done bool, err error) {
 	if at, err = git(j.Repo, "rev-parse", "-q", "--verify", branch); err != nil {
 		return "", false, nil // nothing yet
 	}
-	if m, _ := git(j.Repo, "log", "-1", "--format=%B", at); strings.HasPrefix(m, mark) {
+	if m, _ := git(j.Repo, "log", "-1", "--format=%B", at); at != j.Base && strings.HasPrefix(m, mark) { // a task may begin where another ended
 		return at, true, j.home(at, m)
 	}
 	return at, false, nil
