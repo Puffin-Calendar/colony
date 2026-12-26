@@ -84,6 +84,12 @@ func TestRank(t *testing.T) {
 	}
 }
 
+// uses is what Claude Code says of a login: how much of its two windows is used, and when they end.
+func uses(five, week int, left time.Duration) string {
+	end := time.Now().Add(left).UTC().Format("Jan 2 at 3:04pm")
+	return fmt.Sprintf("Current session: %d%% used · resets %s (UTC)\nCurrent week (all models): %d%% used · resets %s (UTC)\n", five, end, week, end)
+}
+
 func put(dir, name, text string) { os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600) }
 
 // world is a project on a made-up GitHub, with logins, and an empty home folder for another computer.
@@ -97,11 +103,11 @@ func world(t *testing.T, names ...string) (repo string, dir func(login string) s
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "gitconfig"))
 	dir = func(l string) string { return filepath.Join(root, ".claude-"+l) }
 	os.MkdirAll(filepath.Join(root, "studio", ".claude"), 0o700)
-	put(filepath.Join(root, "studio", ".claude"), "usage", fmt.Sprintf(said, 50))
+	put(filepath.Join(root, "studio", ".claude"), "usage", uses(32, 50, 72*time.Hour))
 	c := Config{Most: 2}
 	for _, n := range names {
 		os.MkdirAll(dir(n), 0o700)
-		put(dir(n), "usage", fmt.Sprintf(said, 50))
+		put(dir(n), "usage", uses(32, 50, 72*time.Hour))
 		put(dir(n), ".claude.json", "{}")
 		c.Logins = append(c.Logins, Login{Name: n, Dir: dir(n)})
 	}
@@ -248,7 +254,7 @@ func TestTasksLeaveGitAlone(t *testing.T) {
 func TestNextLogin(t *testing.T) {
 	_, dir := world(t, "a", "b")
 	put(dir("a"), "limit", "")
-	put(dir("b"), "usage", fmt.Sprintf(said, 80)) // a comes first
+	put(dir("b"), "usage", uses(32, 80, 72*time.Hour)) // a comes first
 	j, out := must(t, "Add a line", options{On: "here"})
 	if j.Login != "b" || show(t, j, "who.txt") != ".claude-a\n.claude-b\nagain" {
 		t.Error("b should go on from what a wrote:", show(t, j, "who.txt"), out)
@@ -293,7 +299,7 @@ func TestAllRunOut(t *testing.T) {
 	slots = 2
 	t.Setenv("FAKE_WORK", "1")
 	put(dir("a"), "limit", "")
-	put(dir("b"), "usage", fmt.Sprintf(said, 88))
+	put(dir("b"), "usage", uses(32, 88, 72*time.Hour))
 	var wait sync.WaitGroup
 	for range 2 {
 		wait.Go(func() {
@@ -303,6 +309,20 @@ func TestAllRunOut(t *testing.T) {
 		})
 	}
 	wait.Wait()
+}
+
+// A task that has begun waits for the next five hours of its login. A new one does not.
+func TestWaitsForRoom(t *testing.T) {
+	_, dir := world(t, "a")
+	put(dir("a"), "limit", fmt.Sprint(time.Now().Add(4*time.Second).Unix()))
+	j, out := must(t, "Add a line", options{On: "here"})
+	if s := show(t, j, "who.txt"); s != ".claude-a\n.claude-a\nagain" || !strings.Contains(out, "waits until") {
+		t.Error("it should go on where it stood:", s, out)
+	}
+	Login{Name: "a"}.refuse(time.Now().Add(time.Hour))
+	if _, err := run("Add a line", options{On: "here"}, new(bytes.Buffer)); err == nil || !strings.Contains(err.Error(), "no login has room") {
+		t.Error("nothing has begun, so the person should hear it now:", err)
+	}
 }
 
 func fast(t *testing.T) {
@@ -320,8 +340,8 @@ func TestCloud(t *testing.T) {
 	_, dir := world(t, "a", "b", "c")
 	fast(t)
 	put(dir("a"), "closed", "")
-	put(dir("b"), "usage", fmt.Sprintf(said, 80))
-	put(dir("c"), "usage", fmt.Sprintf(said, 88))
+	put(dir("b"), "usage", uses(32, 80, 72*time.Hour))
+	put(dir("c"), "usage", uses(32, 88, 72*time.Hour))
 	j, out := must(t, "Add a line", options{})
 	if j.Where != "cloud" || j.Login != "b" || j.Answer != "the cloud did it" || !strings.Contains(out, "the cloud is closed") {
 		t.Error(j, out)
@@ -375,13 +395,28 @@ func TestCloudForgets(t *testing.T) {
 	}
 }
 
+// A session that says nothing more, whatever anybody tells it, gives its place to a new one.
+func TestCloudStuck(t *testing.T) {
+	_, dir := world(t, "a")
+	fast(t)
+	put(dir("a"), "stuck", "")
+	j, out := must(t, "Add a line", options{})
+	if j.Answer != "the cloud did it" || !strings.HasSuffix(j.Branch, "-2") || !strings.Contains(out, "has pushed nothing") {
+		t.Error(j, out)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir("a"), "told"))
+	if n := strings.Count(string(b), "\n"); n < 2 {
+		t.Error("it may stand at a limit that is over, so it should hear more than once, not", n)
+	}
+}
+
 func TestCloudRunsOut(t *testing.T) {
 	_, dir := world(t, "a", "b", "c")
 	fast(t)
-	put(dir("a"), "dies", "")
+	put(dir("a"), "dies", uses(100, 49, 6*time.Hour))
 	put(dir("b"), "closed", "")
-	put(dir("b"), "usage", fmt.Sprintf(said, 80))
-	put(dir("c"), "usage", fmt.Sprintf(said, 88))
+	put(dir("b"), "usage", uses(32, 80, 72*time.Hour))
+	put(dir("c"), "usage", uses(32, 88, 72*time.Hour))
 	j, out := must(t, "Add a line", options{})
 	if j.Login != "c" || !strings.HasSuffix(j.Branch, "-2") || len(strings.Split(show(t, j, "cloud.txt"), "\n")) != 2 {
 		t.Error("c should go on from what a pushed:", j, out)
@@ -390,7 +425,8 @@ func TestCloudRunsOut(t *testing.T) {
 		t.Error("a branch stayed on GitHub:", onGitHub(j))
 	}
 
-	put(dir("a"), "usage", fmt.Sprintf(said, 50))
+	put(dir("a"), "usage", uses(32, 50, 72*time.Hour))
+	logins(0)
 	j, err := run("Add a line", options{Login: "a"}, new(bytes.Buffer))
 	if err == nil || j.State != "left" || !strings.Contains(err.Error(), "colony again "+j.ID) {
 		t.Error("nobody can go on now, but the session is still there:", j, err)
@@ -573,7 +609,7 @@ func TestStopAndAgain(t *testing.T) {
 
 func TestOpen(t *testing.T) {
 	repo, dir := world(t, "a", "b")
-	put(dir("a"), "usage", fmt.Sprintf(said, 80))
+	put(dir("a"), "usage", uses(32, 80, 72*time.Hour))
 	says(t, "_usage")
 	s := says(t, "--verbose")
 	for _, want := range []string{"login .claude-b\n", "Colony: login b, 68% of its five hours and 50% of its week left", "--model\nopus\n", "--permission-mode\nauto\n", "--verbose"} {
@@ -584,7 +620,7 @@ func TestOpen(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir("b"), ".claude.json")); !strings.Contains(string(b), repo) {
 		t.Error("Claude Code will ask about trust:", string(b))
 	}
-	put(dir("a"), "usage", fmt.Sprintf(said, 1))
+	put(dir("a"), "usage", uses(32, 1, 72*time.Hour))
 	says(t, "_usage")
 	if s := says(t, "-c"); !strings.HasPrefix(s, "login .claude-b\n") {
 		t.Error("a chat goes on with the login it was made on:", s)

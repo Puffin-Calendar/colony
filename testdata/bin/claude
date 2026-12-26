@@ -27,7 +27,8 @@ case "$*" in
 		git config user.name cloud; git config user.email c@l
 		echo "$branch" >> cloud.txt; git add .
 		[ -e "$d/one" ] || { git commit -qm step; git push -q origin "$branch"; }
-		[ -e "$d/dies" ] && printf 'Current session: 100%% used · resets Dec 25 at 12am (UTC)\nCurrent week (all models): 49%% used · resets Dec 26 at 2am (UTC)\n' > "$d/usage" && exit
+		[ -e "$d/dies" ] && cp "$d/dies" "$d/usage" && exit
+		[ -e "$d/stuck" ] && rm "$d/stuck" && exit
 		while [ -e "$d/forgets" ] && ! grep -q "$branch" "$d/told"; do sleep 0.2; done
 		git commit -q --allow-empty -m "Colony-Done
 
@@ -41,7 +42,8 @@ the cloud did it"
 	basename "$d" >> who.txt
 	if [ -e "$d/limit" ]; then
 		sleep "${FAKE_WORK:-0}"
-		echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":4000000000}}'
+		[ -s "$d/limit" ] && until=$(cat "$d/limit") && rm "$d/limit" # one that ends soon is over the next time
+		echo "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":${until:-4000000000}}}"
 		echo '{"type":"result","is_error":true,"result":"limit reached"}'
 		exit 1
 	fi

@@ -140,6 +140,16 @@ func logins(max time.Duration) (ls []Login) {
 	return ls
 }
 
+// latest is a login with its numbers from now.
+func (l Login) latest(max time.Duration) Login {
+	for _, x := range logins(max) {
+		if x.Name == l.Name {
+			return x
+		}
+	}
+	return l
+}
+
 func (l *Login) refresh() {
 	me := l.status()
 	u, ok := usage(string(l.ask("-p", "/usage")), time.Now())
@@ -194,6 +204,23 @@ func (l Login) room(running int, now time.Time) float64 {
 		return 0
 	}
 	return (five - keep) * (week - keep) / days / float64(1+running)
+}
+
+// back is when a login that is signed in and has no room gets some again.
+func (l Login) back(now time.Time) (at time.Time) {
+	if l.Read.IsZero() {
+		return at
+	}
+	if l.Five <= keep {
+		at = l.FiveReset
+	}
+	if l.Week <= keep && l.WeekReset.After(at) {
+		at = l.WeekReset
+	}
+	if l.Refused.After(now) && l.Refused.After(at) {
+		at = l.Refused
+	}
+	return at
 }
 
 // rank puts the login that should get the next task first and leaves out those without room.

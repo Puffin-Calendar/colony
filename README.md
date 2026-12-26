@@ -54,17 +54,18 @@ the project, and waits for tasks. If you like, it does so by itself from then on
 5. When it is done, Claude hears of it and tells you. Nothing is merged before you say so.
 
 A login that runs out in the middle hands the task to the next one, which goes on from what is there. When none is left,
-or you closed the chat, `colony again <task>` goes on later. Colony never removes work that is not on a branch: when
-anything is in doubt it keeps the copy and says where it is.
+the task waits for the next five hours of one. When you closed the chat, or a whole week is used up, `colony again <task>`
+goes on later. Colony never removes work that is not on a branch: when anything is in doubt it keeps the copy and says
+where it is.
 
 ## How the places talk with each other
 
 Through git and plain text, nothing else. Here Colony starts `claude -p` and reads what it prints. In the cloud it
 starts `claude --cloud`; the last commit on the branch, named `Colony-Done`, holds the answer. A cloud task that has
-pushed nothing for ten minutes gets one message that asks for it, as nothing else tells Colony how far it is. For
-another computer it puts a small signed commit under `refs/colony/tasks/` in the project's remote. That computer looks
-there every ten seconds, every minute when it is quiet, puts its own commit in that place to take the task, and answers
-as the cloud does.
+pushed nothing for ten minutes gets a message that asks for it, and one more every half hour, as nothing else tells
+Colony how far it is. After two silent hours a new session goes on from what was pushed. For another computer it puts a
+small signed commit under `refs/colony/tasks/` in the project's remote. That computer looks there every ten seconds,
+every minute when it is quiet, puts its own commit in that place to take the task, and answers as the cloud does.
 
 ## Good to know
 

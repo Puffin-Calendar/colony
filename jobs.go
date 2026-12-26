@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -159,30 +160,38 @@ func destination(repo, on string) (string, error) {
 
 func github(repo string) bool { return strings.Contains(address(repo), "github.com") }
 
-// elsewhere is a failure that another login may not have.
-type elsewhere string
+// elsewhere is a failure that another login may not have. The same login may go on too when its limit is over, and once
+// more when its session just went quiet.
+type elsewhere struct {
+	why          string
+	limit, quiet bool
+}
 
-func (e elsewhere) Error() string { return string(e) }
+func (e elsewhere) Error() string { return e.why }
 
 // try gives the task to a login, and to the next one when that one has no room after all.
 func (j *Job) try(out io.Writer) (err error) {
 	if j.away() {
 		return j.follow(out)
 	}
-	tried := map[string]bool{}
+	tried, quiet := map[string]bool{}, 0
 	if j.URL != "" { // its cloud session may have gone on without us
 		j.State = "running"
 		j.save()
 		if err = j.wait(Login{Name: j.Login}); err == nil {
 			return nil
 		}
-		tried[j.Login] = true
 	}
 	for {
 		if err != nil {
-			if !errors.As(err, new(elsewhere)) {
+			var e elsewhere
+			if !errors.As(err, &e) {
 				return err
 			}
+			if e.quiet {
+				quiet++
+			}
+			tried[j.Login] = !e.limit && (!e.quiet || quiet > 1)
 			if ending.Load() {
 				select {} // the program ends here, and nothing new may begin
 			}
@@ -190,7 +199,7 @@ func (j *Job) try(out io.Writer) (err error) {
 			j.State = "waiting" // it gives its place to others while it looks for a new one
 			j.save()
 		}
-		l, none := j.pick(tried)
+		l, none := j.pick(tried, err != nil, out)
 		if halted(j.ID) {
 			return errStopped
 		} else if none != nil && err != nil {
@@ -198,7 +207,6 @@ func (j *Job) try(out io.Writer) (err error) {
 		} else if none != nil {
 			return none
 		}
-		tried[l.Name] = true
 		if j.Where == "cloud" {
 			err = j.cloud(l, out)
 		} else {
@@ -210,23 +218,31 @@ func (j *Job) try(out io.Writer) (err error) {
 	}
 }
 
-// pick waits until a login and a place on this computer are free and takes them.
-func (j *Job) pick(tried map[string]bool) (l Login, err error) {
+// pick waits until a login and a place on this computer are free and takes them. A task that has begun also waits for
+// the next five hours of a login; a new one says at once that there is no room.
+func (j *Job) pick(tried map[string]bool, begun bool, out io.Writer) (l Login, err error) {
+	var said time.Time
 	for ; !halted(j.ID); time.Sleep(3 * time.Second) {
 		ls, c := logins(10*time.Minute), config()
 		if len(ls) == 0 {
 			return l, fmt.Errorf("Colony knows no login yet: colony setup")
 		}
-		full := false
+		full, next := false, time.Time{}
 		locked(func() {
 			on, at := running()
 			if full = j.Where == "here" && at["here"] >= slots; full {
 				return
 			}
-			for _, x := range rank(ls, on, time.Now()) {
-				if tried[x.Name] || j.Asked.Login != "" && j.Asked.Login != x.Name {
-					continue
+			ls = slices.DeleteFunc(ls, func(x Login) bool {
+				return tried[x.Name] || j.Asked.Login != "" && j.Asked.Login != x.Name
+			})
+			now := time.Now()
+			for _, x := range ls {
+				if at := x.back(now); at.After(now) && at.Sub(now) < 5*time.Hour && (next.IsZero() || at.Before(next)) {
+					next = at
 				}
+			}
+			for _, x := range rank(ls, on, now) {
 				if on[x.Name] >= c.Most {
 					full = true
 					continue
@@ -239,8 +255,11 @@ func (j *Job) pick(tried map[string]bool) (l Login, err error) {
 		})
 		if l.Name != "" {
 			return l, nil
-		} else if !full {
+		} else if !full && (!begun || next.IsZero()) {
 			return l, fmt.Errorf("no login has room for this now; `colony where` shows when")
+		} else if !full && !next.Equal(said) {
+			said = next
+			fmt.Fprintf(out, "%s waits until %s, when a login has room again\n", j.ID, next.Local().Format("15:04"))
 		}
 	}
 	return l, nil
@@ -376,6 +395,7 @@ func (j *Job) work(l Login, out io.Writer) error {
 	in, _ := c.StdinPipe()
 	workers.Store(j.ID, in)
 	defer workers.Delete(j.ID)
+	began := time.Now()
 	if err := c.Start(); err != nil {
 		return err
 	}
@@ -391,7 +411,7 @@ func (j *Job) work(l Login, out io.Writer) error {
 	answer, failed := l.listen(io.TeeReader(pipe, log), in)
 	c.Wait()
 	if failed {
-		return elsewhere("stopped before the end: " + short(answer))
+		return elsewhere{why: "stopped before the end: " + short(answer), limit: l.latest(10 * time.Minute).Refused.After(began)}
 	}
 	j.Answer = answer
 	return j.back()
@@ -483,7 +503,7 @@ func (j *Job) cloud(l Login, out io.Writer) error {
 		"Nobody reads this session: the task ends with that commit on this branch and with nothing else, also when no file changed. "+
 		"So push it yourself, whatever way this project has of its own to hand out work or to end it."+more)
 	if err := l.trust(j.Repo); err != nil {
-		return elsewhere(err.Error())
+		return elsewhere{why: err.Error()}
 	}
 	if err := push(j.Repo, "origin", from+":refs/heads/"+branch); err != nil {
 		return fmt.Errorf("GitHub did not take the branch: %w", err)
@@ -496,7 +516,7 @@ func (j *Job) cloud(l Login, out io.Writer) error {
 	url := page.FindString(said)
 	if url == "" {
 		push(j.Repo, "origin", "--delete", "refs/heads/"+branch)
-		return elsewhere("the cloud did not start: " + short(said))
+		return elsewhere{why: "the cloud did not start: " + short(said)}
 	}
 	j.Branch, j.URL = branch, url
 	j.save()
@@ -535,28 +555,29 @@ func (l Login) terminal(dir, model, text string) string {
 var patience, silence, look, fresh = 2 * time.Hour, 10 * time.Minute, 5 * time.Second, time.Minute
 
 // wait looks at the branch on GitHub every few seconds until the last commit says that all is done. Claude Code does not
-// tell what a cloud session is doing, so one that has pushed nothing for a while gets a message that asks for that commit.
+// tell what a cloud session is doing, so one that has pushed nothing for a while gets a message that asks for that commit,
+// and one more every half hour: it may have stood still at a limit that is over. A session that stays quiet for too
+// long waits for an answer that nobody gives, and a new one goes on from what it has pushed.
 func (j *Job) wait(l Login) error {
-	last, since, asked, told := "", time.Now(), time.Now(), false
+	last, since, asked, told := "", time.Now(), time.Now(), time.Time{}
 	for ; ; time.Sleep(look) {
 		at, done, err := j.came()
 		if done {
 			return err
 		} else if at != last {
-			last, since, told = at, time.Now(), false
+			last, since, told = at, time.Now(), time.Time{}
 		}
-		if !told && time.Since(since) > silence {
-			told = true
+		if time.Since(since) > silence && time.Since(told) > patience/4 {
+			told = time.Now()
 			j.tell(fmt.Sprintf("Nothing has come to the branch %s for %v. If all is done, push the last empty commit to exactly this branch now, "+
-				"with `%s` as its first line and then your answer. If not, push what you have and go on.", j.Branch, silence, mark))
+				"with `%s` as its first line and then your answer. If not, push what you have and go on.", j.Branch, time.Since(since).Round(silence), mark))
 		}
 		if time.Since(since) > patience {
-			return fmt.Errorf("it has pushed nothing for %v and may wait for an answer. See %s, answer with `colony tell %s \"...\"`, wait on with `colony again %[3]s`",
-				patience, j.URL, j.ID)
+			return elsewhere{why: fmt.Sprintf("has pushed nothing for %v and may wait for an answer, see %s", patience, j.URL), quiet: true}
 		}
 		if time.Since(asked) > patience/4 && time.Since(since) > patience/4 {
 			if asked = time.Now(); l.empty() {
-				return elsewhere("has nothing left, so its cloud session stands still")
+				return elsewhere{why: "has nothing left, so its cloud session stands still", limit: true}
 			}
 		}
 	}
@@ -590,12 +611,8 @@ func (j *Job) home(at, message string) error {
 
 // empty asks whether a login has used up a window.
 func (l Login) empty() bool {
-	for _, x := range logins(fresh) {
-		if x.Name == l.Name && !x.Read.IsZero() {
-			return x.Five < 1 || x.Week < 1
-		}
-	}
-	return false
+	l = l.latest(fresh)
+	return !l.Read.IsZero() && (l.Five < 1 || l.Week < 1)
 }
 
 func (j *Job) tell(text string) error {
