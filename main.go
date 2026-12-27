@@ -31,7 +31,7 @@ colony run "task"          do a task beside the chat, on a branch of its own; en
     --login <name>         without it the login with the most room
     --model <name>         without it the one in Colony's settings, the newest Opus
 colony jobs                the tasks of this project
-colony tell <task> "..."   give a task in the cloud or on another computer a message
+colony tell <task> "..."   give a task that is at work a message
 colony again <task>        go on with a task that ended early, from where it stood
 colony stop <task>         end a task
 colony drop <task>         remove its copy and its branch, everywhere
@@ -158,6 +158,8 @@ Call it with run_in_background: you hear when the task ends, and the output says
 
 - Hand over what stands on its own and takes more than a few minutes, several at once when they touch different files. Do small things yourself, and what needs this chat.
 - Without --on a project on GitHub goes to the cloud, which is right for most tasks. Take --on here when a task needs something that only this computer has, such as a database, a sign-in or files outside git, and --on with the name of another computer when the person wants it there.
+- You hear once for each command, when it ends. Tasks that belong together go into one command, so that they do not break into the talk one by one: ` + "`%[1]s run \"<one>\" & %[1]s run \"<two>\" & wait`" + `. When the person changes their mind about a task at work, write to it: ` + "`%[1]s tell <task> \"...\"`" + `.
+- Whoever does a task does not hand out others, and cannot ask you. What the person has told you and it needs to know goes into the task.
 - When a task is done, say in a few words what came out. Bring its branch in when the person says so, then ` + "`%[1]s drop <task>`" + `.
 - ` + "`%[1]s where`" + ` shows logins and computers, ` + "`%[1]s jobs`" + ` the tasks, ` + "`%[1]s help`" + ` the rest.`
 

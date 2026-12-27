@@ -14,6 +14,8 @@ A small Go program without packages from others. Keep it small: the one before i
   every caller says how old the numbers may be. Nothing new may make `colony` ask before it opens a chat.
 - Files that several colonies change go through `change` in `store.go`, the settings through `settings`. Both hold the
   lock, so ask the person before, not inside.
+- One chat leads and all tasks are its own: a task gives no tasks to others and says something only when it ends. Whatever
+  is new must not write to the chat while the person talks there.
 - Work must never be lost. Remove a copy or a branch only when git has said that its work is somewhere else; an error is
   not an answer.
 - A computer that lends itself runs only what one of its known keys has signed: for this project, for this computer,

@@ -773,6 +773,44 @@ func TestStopAndAgain(t *testing.T) {
 	}
 }
 
+func TestTellHere(t *testing.T) {
+	world(t, "a")
+	c := colony("run", "--on", "here", "Wait for a word")
+	c.Start()
+	atWork(t, 1)
+	id := jobs()[0].ID
+	says(t, "tell", id, "Mind the gap")
+	c.Wait()
+	j, _ := find(id)
+	if j.State != "done" || !strings.Contains(show(t, j, "heard.txt"), "Mind the gap") {
+		t.Error("it should hear the word and end:", j)
+	}
+	if err := j.tell("Too late"); err == nil || !strings.Contains(err.Error(), "has ended") {
+		t.Error("nobody reads this, and nobody was told:", err)
+	}
+	if left, _ := filepath.Glob(home("jobs", "*.msg*")); len(left) > 0 {
+		t.Error("a message was left behind:", left)
+	}
+}
+
+// What comes while no login has the task is not lost.
+func TestTellWaiting(t *testing.T) {
+	world(t, "a")
+	j := &Job{ID: "x", State: "waiting", Where: "here"}
+	j.save()
+	defer hold(j.lock(), syscall.LOCK_EX).Close()
+	if err := j.tell("Mind the gap"); err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(j.dir(""), 0o700)
+	ended := make(chan struct{})
+	close(ended)
+	j.inbox(ended)
+	if b, _ := os.ReadFile(j.dir("said")); !strings.Contains(string(b), "Mind the gap") {
+		t.Error("the message is gone")
+	}
+}
+
 func TestOpen(t *testing.T) {
 	repo, dir := world(t, "a", "b")
 	put(dir("a"), "usage", uses(32, 80, 72*time.Hour))

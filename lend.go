@@ -308,7 +308,9 @@ func (l Lend) look(refused map[string]bool) (work bool, err error) {
 			}
 			continue
 		case err == nil && o.Do == "tell":
-			j.hear(o.Text)
+			if err := j.hear(o.Text); err != nil {
+				fmt.Printf("%s: a message came too late: %v\n", o.ID, err)
+			}
 		case err == nil && o.Do == "drop":
 			if err := j.drop(); err != nil {
 				fmt.Println(err)
