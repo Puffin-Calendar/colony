@@ -59,6 +59,12 @@ the cloud did it"
 		echo '{"type":"result","is_error":true,"result":"limit reached"}'
 		exit 1
 	fi
+	if [ -e "$d/low" ]; then # it uses up all but a tenth of its week, and hears whether to stop
+		echo '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.4,"resetsAt":4000000000},"seven_day":{"utilization":0.9,"resetsAt":4000000000}}}}'
+		IFS= read -r line; echo "$line" | grep -q '"subtype":"interrupt"' || exit 1
+		echo '{"type":"result","subtype":"error_during_execution","is_error":true,"modelUsage":{"big-1":{"costUSD":0.1}}}'
+		exit 1
+	fi
 	sleep "${FAKE_WORK:-0}"
 	asked "had to stop" && echo again >> who.txt
 	asked "Wait for a word" && IFS= read -r line && printf '%s\n' "$line" >> heard.txt

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -41,6 +42,7 @@ type Job struct {
 type options struct {
 	On, Login, Model string
 	Once             bool `json:",omitempty"`
+	Kept             bool `json:",omitempty"` // it may use what the person keeps free
 }
 
 func (j *Job) lock() string { return filepath.Join("jobs", j.ID+".lock") }
@@ -268,7 +270,11 @@ func (j *Job) pick(tried map[string]bool, out io.Writer) (l Login, err error) {
 		if l.ID != "" {
 			return l, nil
 		} else if !full && !begun {
-			return l, fmt.Errorf("no account has room for this now; `colony where` shows when")
+			kept := ""
+			if slices.ContainsFunc(c.Logins, func(l Login) bool { return l.Keep > 0 }) && !j.Asked.Kept {
+				kept = ". When the person allows it, --use-kept takes what they keep free"
+			}
+			return l, fmt.Errorf("no account has room for this now; `colony where` shows when%s", kept)
 		} else if !full && next.IsZero() {
 			return l, fmt.Errorf("no account can go on with this now")
 		} else if !full && !next.Equal(said) {
@@ -282,6 +288,9 @@ func (j *Job) pick(tried map[string]bool, out io.Writer) (l Login, err error) {
 // fit gives the accounts that can take the task now, the best first, and when the next one gets room in the coming hours.
 func (j *Job) fit(ls []Login, tried map[string]bool, on map[string]int) (_ []Login, next time.Time) {
 	now := time.Now()
+	if j.Asked.Kept {
+		ls = whole(ls)
+	}
 	ls = slices.DeleteFunc(slices.Clone(ls), func(x Login) bool {
 		return tried[x.ID] || j.Asked.Login != "" && j.Asked.Login != x.ID
 	})
@@ -290,7 +299,7 @@ func (j *Job) fit(ls []Login, tried map[string]bool, on map[string]int) (_ []Log
 			next = at
 		}
 	}
-	return rank(ls, on, now, keep), next
+	return rank(ls, on, now), next
 }
 
 func (j *Job) finish(err error, out io.Writer) {
@@ -473,10 +482,19 @@ func (j *Job) work(l Login, out io.Writer) error {
 	c.Wait()
 	j.Spent = j.Spent.plus(used) // on top of the account before
 	if failed {
-		return elsewhere{why: "stopped before the end: " + short(answer), limit: l.latest(10 * time.Minute).Refused.After(began)}
+		now := l.latest(10 * time.Minute)
+		if l.Keep > 0 && now.low(time.Now()) {
+			return elsewhere{why: l.reached(), limit: true}
+		}
+		return elsewhere{why: "stopped before the end: " + short(answer), limit: now.Refused.After(began)}
 	}
 	j.Answer = answer
 	return j.back()
+}
+
+// reached is why a task leaves an account that has more left than nothing.
+func (l Login) reached() string {
+	return fmt.Sprintf("has only the %.0f%% left that you keep free", l.Keep)
 }
 
 // say gives a message to a Claude Code that reads them one line at a time, also while it works.
@@ -568,8 +586,9 @@ var watch = sync.OnceFunc(func() {
 })
 
 // listen follows what a Claude Code writes and returns its last words. An account that is refused gets no work until then.
-// After an answer it gets no more messages, and ends when it has answered those that came before.
-func (l Login) listen(r io.Reader, input io.Closer) (answer string, used spent, failed bool) {
+// After an answer it gets no more messages, and ends when it has answered those that came before. When no more is left
+// than the person keeps free, it is told to stop; then it still says what it has used.
+func (l Login) listen(r io.Reader, input io.WriteCloser) (answer string, used spent, failed bool) {
 	failed = true
 	in := bufio.NewReader(r)
 	for {
@@ -584,6 +603,10 @@ func (l Login) listen(r io.Reader, input io.Closer) (answer string, used spent, 
 			Limit   struct {
 				Status   string
 				ResetsAt int64
+				Windows  map[string]struct {
+					Utilization float64
+					ResetsAt    int64
+				} `json:"unifiedWindows"`
 			} `json:"rate_limit_info"`
 		}
 		json.Unmarshal(b, &e)
@@ -601,6 +624,14 @@ func (l Login) listen(r io.Reader, input io.Closer) (answer string, used spent, 
 			input.Close()
 		case e.Type == "rate_limit_event" && e.Limit.Status == "rejected":
 			l.refuse(time.Unix(e.Limit.ResetsAt, 0))
+		case e.Type == "rate_limit_event" && l.Keep > 0 && len(e.Limit.Windows) > 1:
+			five, week := e.Limit.Windows["five_hour"], e.Limit.Windows["seven_day"]
+			l.Five, l.FiveReset = 100-math.Round(100*five.Utilization), time.Unix(five.ResetsAt, 0)
+			l.Week, l.WeekReset, l.Read = 100-math.Round(100*week.Utilization), time.Unix(week.ResetsAt, 0), time.Now()
+			if l.low(l.Read) {
+				l.note(l.Usage)
+				io.WriteString(input, `{"type":"control_request","request_id":"stop","request":{"subtype":"interrupt"}}`+"\n")
+			}
 		}
 		if err != nil {
 			return answer, used, failed
@@ -686,12 +717,22 @@ var patience, silence, look, fresh = 2 * time.Hour, 10 * time.Minute, 5 * time.S
 // long waits for an answer that nobody gives, and a new one goes on from what it has pushed.
 func (j *Job) wait(l Login) error {
 	last, since, asked, told, rests := "", time.Now(), time.Now(), time.Time{}, 0
+	counted, leaving := time.Now(), time.Time{}
 	for ; ; time.Sleep(look) {
 		at, done, err := j.came()
 		if done {
 			return err
+		} else if !leaving.IsZero() && (at != last || time.Since(leaving) > silence) {
+			return elsewhere{why: l.reached(), limit: true}
 		} else if at != last {
 			last, since, told, rests = at, time.Now(), time.Time{}, 0
+		}
+		if l.Keep > 0 && leaving.IsZero() && time.Since(counted) > silence/2 { // nothing else tells what the cloud uses
+			if counted = time.Now(); l.latest(silence/2).low(counted) && j.tell("Stop here: this account may not be used further. "+
+				"Commit what you have, push it to the branch "+j.Branch+" now, and then do nothing more. Somebody else goes on from there.") == nil {
+				leaving = time.Now()
+				continue
+			}
 		}
 		if time.Since(since) > silence && time.Since(told) > patience/4 {
 			told = time.Now()

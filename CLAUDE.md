@@ -13,6 +13,7 @@ A small Go program without packages from others. Keep it small: the one before i
   plain numbers, and never reads a file or starts a program.
 - People read "account" and the name from `named`. Records, orders and `rank.go` use the id, the old name of the folder
   (`"name"` in `config.json`), which never changes. No email goes to another computer.
+- What a person keeps free on an account (`Keep`) holds at the start of a task and while it works. Only they allow more.
 - Asking an account for its numbers starts Claude Code twice and takes seconds. Only `logins` in `usage.go` does it, and
   every caller says how old the numbers may be. Nothing new may make `colony` ask before it opens a chat.
 - Files that several colonies change go through `change` in `store.go`, the settings through `settings`. Both hold the

@@ -33,6 +33,22 @@ It never copies sign-ins, chats or history, overwrites nothing, and says what it
 as `env` in `settings.json`. Plugins come along by their names, and Claude Code fetches them. MCP servers do not: Claude
 Code keeps them in the file with your account.
 
+### Keep a part for yourself
+
+    colony keep ana 10
+
+Tasks then leave 10% of that account free, of its five hours and of its week. One that is at work there stops when it gets
+to that point, and another account goes on with it. In the cloud Colony looks every five minutes, so it can go a little
+further there. When nothing else is left, a new chat asks before it uses that part, and a task uses it only with `--use-kept`,
+which Claude takes when you allow it. A chat that is open already is not stopped. `colony keep ana 0` ends it. Without this
+command Colony keeps nothing free.
+
+### When all gets used up
+
+When the pace of this week would use up all accounts before the next one is new, `colony`, `colony where` and the end of a
+task say so, with both days. Colony does not slow down by itself: you decide what can wait. It counts a percent of each
+account as the same amount, so with plans of different sizes the day is rough.
+
 ## Another computer
 
 In the project, type `colony computer`. It prints one line. Paste that line into a terminal on the other computer, on
@@ -57,8 +73,7 @@ With `--account` it takes the name that the account has on that computer.
 2. Colony picks the place. Something that only this computer has: here. A project on GitHub: the cloud. Any other
    project: here, and when this computer is full another one.
 3. It picks the account. What is left of the five hours, times what is left of the week for each day until it resets,
-   shared by the tasks that run there. Tasks leave 10% of each free for you, and a new
-   chat uses that when no account has more.
+   shared by the tasks that run there. So what would expire first is used first.
 4. The task gets its own copy of the project on its own branch, `colony/...`.
    While it works, `colony tell <task>` brings it a message, wherever it runs. It reads that after the step it is at.
 5. When it is done, Claude hears of it and tells you. Nothing is merged before you say so. Claude hears once for each

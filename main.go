@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,12 +26,14 @@ colony where               what is left on each account, and what each computer 
 colony stats [<task>]      what the tasks of this project took: time, account, model and cost, or all of one task
 colony login [<account>]   add an account, or sign in to one again
 colony rename <account> <new name>   the name that you see and type
+colony keep <account> <n>  tasks leave n percent of this account free, 0 for nothing
 colony version
 
 What the chat uses:
 colony run "task"          do a task beside the chat, on a branch of its own; ends when the task is done
     --on <place>           cloud, here, or a computer; without it the cloud for a project on GitHub, else here while there is room
     --account <name>       its name or email; without it the one with the most room
+    --use-kept             it may use what you keep free on an account
     --model <name>         without it the one in Colony's settings, the newest Opus
 colony jobs                the tasks of this project
 colony tell <task> "..."   give a task that is at work a message
@@ -71,6 +74,9 @@ func main() {
 			fail(fmt.Errorf("which task?"))
 		}
 		_, err = run(t, o, os.Stdout)
+		if s := warning(logins(10*time.Minute), time.Now()); s != "" {
+			fmt.Println(s)
+		}
 		fail(err)
 	case "again":
 		fail(task().do(os.Stdout))
@@ -123,6 +129,17 @@ func main() {
 			fail(rename(ls, l.ID, text(2)))
 			c.Logins = ls
 		}))
+	case "keep":
+		n, err := strconv.ParseFloat(strings.TrimSuffix(text(2), "%"), 64)
+		if err != nil || !(n >= 0 && n < 100) {
+			fail(fmt.Errorf("how many percent? Such as: colony keep ana 10"))
+		}
+		fail(settings(func(c *Config) {
+			l, err := account(accounts(), args[1])
+			fail(err)
+			c.Logins[slices.IndexFunc(c.Logins, func(x Login) bool { return x.ID == l.ID })].Keep = n
+			fmt.Printf("Tasks leave %.0f%% of %s free, of its five hours and of its week.\n", n, l.Name)
+		}))
 	case "_usage":
 		logins(0)
 		clean(io.Discard) // what it cannot do now, the next chat that opens does
@@ -139,6 +156,10 @@ func main() {
 func request(args []string) (o options, task string, err error) {
 	var words []string
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--use-kept" {
+			o.Kept = true
+			continue
+		}
 		to := map[string]*string{"--on": &o.On, "--account": &o.Login, "--model": &o.Model}[args[i]]
 		switch {
 		case to != nil && i+1 < len(args):
@@ -157,6 +178,9 @@ func request(args []string) (o options, task string, err error) {
 
 // account turns what the person calls an account into its id. The accounts of another computer are known only there.
 func (o *options) account() error {
+	if o.Kept && o.On != "" && o.On != "here" && o.On != "cloud" {
+		return fmt.Errorf("%s decides itself what it keeps free: `colony keep` there", o.On)
+	}
 	if o.Login == "" {
 		return nil
 	} else if o.On != "" && o.On != "here" && o.On != "cloud" {
@@ -189,6 +213,7 @@ Call it with run_in_background: you hear when the task ends, and the output says
 - Without --on a project on GitHub goes to the cloud, which is right for most tasks. Take --on here when a task needs something that only this computer has, such as a database, a sign-in or files outside git, and --on with the name of another computer when the person wants it there.
 - You hear once for each command, when it ends. Tasks that belong together go into one command, so that they do not break into the talk one by one: ` + "`%[1]s run \"<one>\" & %[1]s run \"<two>\" & wait`" + `. When the person changes their mind about a task at work, write to it: ` + "`%[1]s tell <task> \"...\"`" + `.
 - Whoever does a task does not hand out others, and cannot ask you. What the person has told you and it needs to know goes into the task.
+- When the person is in a hurry, split the work into more tasks that touch different files, and send them to the cloud: here there is room for a few only. The person may keep a part of an account free. Take --use-kept, which lets a task use that part, only when they have allowed it for this work.
 - When a task is done, say in a few words what came out. Bring its branch in when the person says so, then ` + "`%[1]s drop <task>`" + `.
 - ` + "`%[1]s where`" + ` shows accounts and computers, ` + "`%[1]s jobs`" + ` the tasks, ` + "`%[1]s help`" + ` the rest.`
 
@@ -212,7 +237,10 @@ func open(args []string) error {
 	load("last.json", &last)
 	ls := logins(time.Hour)
 	on, _ := running()
-	order := forChat(ls, on, time.Now())
+	order := rank(ls, on, time.Now())
+	if len(order) == 0 {
+		order = rank(whole(ls), on, time.Now())
+	}
 	if slices.ContainsFunc(args, func(a string) bool { return slices.Contains([]string{"-c", "--continue", "-r", "--resume"}, a) }) {
 		if i := slices.IndexFunc(ls, func(l Login) bool { return l.ID == last[wd] }); i >= 0 {
 			order = ls[i : i+1] // a chat stays with the account it was made on
@@ -222,7 +250,10 @@ func open(args []string) error {
 		where(os.Stderr)
 		return fmt.Errorf("no account has room now")
 	}
-	l := order[0]
+	l := ls[slices.IndexFunc(ls, func(l Login) bool { return l.ID == order[0].ID })]
+	if l.Keep > 0 && !l.Read.IsZero() && l.low(time.Now()) && !yes(fmt.Sprintf("Account %s %s. Use that for this chat?", l.Name, l.reached()), false) {
+		return fmt.Errorf("nothing opened, so that the %.0f%% of %s stay free", l.Keep, l.Name)
+	}
 	change("last.json", &last, func() { last[wd] = l.ID })
 	if repo, err := project(wd); err == nil {
 		if err := l.trust(repo); err != nil {
@@ -239,13 +270,18 @@ func open(args []string) error {
 	if !l.SignInEnd.IsZero() && time.Until(l.SignInEnd) < 3*24*time.Hour {
 		hello += "Its sign-in ends " + l.SignInEnd.Local().Format("Monday") + ": colony login " + l.Name + ". "
 	}
+	tell := leftover(wd)
+	if s := warning(ls, time.Now()); s != "" {
+		hello += s + " "
+		tell += "\n- " + s + " Tell the person before you hand out much, and ask what can wait."
+	}
 	hello += "What do you want to work on today?"
 	for _, f := range [][]string{{"--model", config().Model}, {"--permission-mode", config().Mode}} {
 		if !slices.Contains(args, f[0]) {
 			args = append(f, args...)
 		}
 	}
-	full := []string{"claude", "--settings", string(settings), "--append-system-prompt", fmt.Sprintf(brief, self) + leftover(wd)}
+	full := []string{"claude", "--settings", string(settings), "--append-system-prompt", fmt.Sprintf(brief, self) + tell}
 	return syscall.Exec(bin, append(full, args...), l.env("COLONY_HELLO="+hello))
 }
 
@@ -268,7 +304,7 @@ func where(out io.Writer) {
 	for _, l := range ls {
 		mail = max(mail, len(l.Email))
 	}
-	for _, l := range byRoom(ls, on, time.Now(), keep) {
+	for _, l := range byRoom(ls, on, time.Now()) {
 		fmt.Fprintf(out, "%-*s %-*s  %v   %d running\n", wide, l.Name, mail, l.Email, l, on[l.ID])
 	}
 	fmt.Fprintf(out, "%-*s %d running, room for %d\n", wide, "here", at["here"], max(0, slots-at["here"]))
@@ -277,5 +313,8 @@ func where(out io.Writer) {
 	others, _ := computers(repo)
 	for _, c := range others {
 		fmt.Fprintf(out, "%-*s %s, heard of %v ago\n", wide, c.Name, c.Says, time.Since(c.Heard).Round(time.Minute))
+	}
+	if s := warning(ls, time.Now()); s != "" {
+		fmt.Fprintln(out, s)
 	}
 }
