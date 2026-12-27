@@ -331,8 +331,8 @@ func (l Lend) look(refused map[string]bool) (work bool, err error) {
 // room says whether this computer can do one more task now.
 func room() bool {
 	on, at := running()
-	free := func(l Login) bool { return on[l.ID] < config().Most }
-	return at["here"] < slots && slices.ContainsFunc(rank(logins(10*time.Minute), on, time.Now(), keep), free)
+	open := func(l Login) bool { return on[l.ID] < config().Most }
+	return at["here"] < slots && slices.ContainsFunc(rank(logins(10*time.Minute), on, time.Now()), open)
 }
 
 // take puts our own commit in the place of an order. The other computer may take the order back at the same moment, and

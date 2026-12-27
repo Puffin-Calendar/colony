@@ -83,10 +83,11 @@ func logins(max time.Duration) (ls []Login) {
 	return ls
 }
 
-// latest is an account with its numbers from now.
+// latest is an account with its numbers from now. What it keeps stays as the task has it, which may use more.
 func (l Login) latest(max time.Duration) Login {
 	for _, x := range logins(max) {
 		if x.ID == l.ID {
+			x.Keep = l.Keep
 			return x
 		}
 	}
@@ -111,6 +112,16 @@ func (l Login) refuse(until time.Time) {
 	change("usage.json", &known, func() {
 		u := known[l.ID]
 		u.Refused = until.Add(margin)
+		known[l.ID] = u
+	})
+}
+
+// note keeps the numbers that a task hears while it works.
+func (l Login) note(now Usage) {
+	known := map[string]Usage{}
+	change("usage.json", &known, func() {
+		u := known[l.ID]
+		u.Five, u.Week, u.FiveReset, u.WeekReset, u.Read = now.Five, now.Week, now.FiveReset, now.WeekReset, now.Read
 		known[l.ID] = u
 	})
 }

@@ -18,10 +18,11 @@ import (
 // Login is an account of Claude Code on this computer: a folder that CLAUDE_CONFIG_DIR points to. The usual one,
 // ~/.claude, has no Dir.
 type Login struct {
-	ID          string `json:"name"` // from its folder. All records use it, so it never changes and nobody gets to see it
-	Dir         string `json:"dir,omitempty"`
-	Label       string `json:"label,omitempty"` // the name that the person gave it; without one it comes from the email
-	Name, Email string `json:"-"`               // what people see, filled in by named
+	ID          string  `json:"name"` // from its folder. All records use it, so it never changes and nobody gets to see it
+	Dir         string  `json:"dir,omitempty"`
+	Label       string  `json:"label,omitempty"` // the name that the person gave it; without one it comes from the email
+	Keep        float64 `json:"keep,omitempty"`  // percent of each window that stays free unless the person allows it
+	Name, Email string  `json:"-"`               // what people see, filled in by named
 	Usage       `json:"-"`
 }
 
@@ -273,6 +274,9 @@ func (l Login) String() string {
 		l.Five, fresh(l.FiveReset, "at 15:04"), l.Week, fresh(l.WeekReset, "Mon 15:04"))
 	if l.Asked.Sub(l.Read) > time.Minute {
 		s += "   as of " + l.Read.Local().Format("Mon 15:04") + ", it has not answered since"
+	}
+	if l.Keep > 0 {
+		s += fmt.Sprintf("   keeps %.0f%%", l.Keep)
 	}
 	if time.Now().Before(l.Refused) {
 		s += "   takes no work until " + l.Refused.Local().Format("Mon 15:04")

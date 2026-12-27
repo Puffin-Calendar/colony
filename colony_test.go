@@ -72,11 +72,11 @@ func login(name string, five, week float64, days int) Login {
 func TestRank(t *testing.T) {
 	refused, unread := login("refused", 99, 99, 1), login("unread", 99, 99, 1)
 	refused.Refused, unread.Read = noon.Add(time.Hour), time.Time{}
-	ls := []Login{login("week", 90, 50, 6), login("soon", 90, 50, 1), login("used", 9, 90, 1), refused, unread}
+	ls := []Login{login("week", 90, 50, 6), login("soon", 90, 50, 1), login("used", 0, 90, 1), refused, unread}
 	on := map[string]int{}
 	var got []string
 	for range 7 {
-		l := rank(ls, on, noon, keep)[0].ID
+		l := rank(ls, on, noon)[0].ID
 		on[l]++
 		got = append(got, l)
 	}
@@ -86,24 +86,111 @@ func TestRank(t *testing.T) {
 	if got[0] != "soon" || on["soon"] <= on["week"] || on["week"] == 0 {
 		t.Error("what resets first should get most, but not all:", got)
 	}
-	if login("reserve", 10, 90, 1).room(0, noon, keep) > 0 || login("reserve", 11, 90, 1).room(0, noon, keep) == 0 {
-		t.Error("a tenth of each window stays free")
-	}
-	if r := login("used", 0, 90, 1).room(0, noon.Add(2*time.Hour), keep); r == 0 {
+	if r := login("used", 0, 90, 1).room(0, noon.Add(2*time.Hour)); r == 0 {
 		t.Error("after the reset a login has room again")
 	}
 }
 
-func TestChatMayUseTheReserve(t *testing.T) {
-	low, lower, empty := login("low", 9, 90, 1), login("lower", 90, 4, 1), login("empty", 0, 90, 1)
-	if got := forChat([]Login{empty, lower, low}, nil, noon); len(got) != 2 || got[0].ID != "low" {
-		t.Error("what tasks leave free is for the person:", got)
+func TestKeep(t *testing.T) {
+	mine, other := login("mine", 90, 10, 1), login("other", 90, 1, 6)
+	if got := rank([]Login{mine, other}, nil, noon); len(got) != 2 || got[0].ID != "mine" {
+		t.Error("nobody asked to keep anything:", got)
 	}
-	if got := forChat([]Login{low, login("free", 20, 20, 6)}, nil, noon); len(got) != 1 || got[0].ID != "free" {
-		t.Error("the reserve comes last:", got)
+	mine.Keep = 10
+	if got := rank([]Login{mine, other}, nil, noon); len(got) != 1 || got[0].ID != "other" {
+		t.Error("a task took what is kept, or could not use up the other one:", got)
 	}
-	if got := rank([]Login{low, lower}, nil, noon, keep); len(got) > 0 {
-		t.Error("a task took the reserve:", got)
+	if got := rank(whole([]Login{mine, other}), nil, noon); len(got) != 2 || mine.Keep != 10 {
+		t.Error("the person allowed it:", got)
+	}
+	if mine.Week = 11; mine.room(0, noon) == 0 || !mine.back(noon).IsZero() {
+		t.Error("there is still room")
+	}
+	if mine.Five = 10; mine.room(0, noon) > 0 || mine.back(noon) != mine.FiveReset {
+		t.Error("the five hours are kept too")
+	}
+}
+
+func TestDry(t *testing.T) {
+	hours := func(at time.Time) float64 { return at.Sub(noon).Hours() }
+	// Half of the week took half of a week, so it just lasts. With a part kept it does not.
+	one := login("one", 90, 50, 3)
+	one.WeekReset = noon.Add(84 * time.Hour)
+	if at, _ := dry([]Login{one}, noon); !at.IsZero() {
+		t.Error("it lasts:", at)
+	}
+	one.Keep = 25
+	if at, again := dry([]Login{one}, noon); hours(at) != 42 || again != one.WeekReset {
+		t.Error("25% at 50% in 84 hours take 42:", hours(at), again)
+	}
+	// 80% in two days are 40 a day: 20 + 70 last for 2.25 days, and the next week begins after 4.
+	a, b := login("a", 90, 20, 5), login("b", 90, 70, 4)
+	b.Week = 100
+	if at, again := dry([]Login{a, b}, noon); hours(at) != 72 || again != b.WeekReset {
+		t.Error("120% at 40% a day:", hours(at), again)
+	}
+	// One that is new before the others are used up helps.
+	if b.WeekReset = noon.AddDate(0, 0, 1); !func() time.Time { at, _ := dry([]Login{a, b}, noon); return at }().Equal(noon.AddDate(0, 0, 4)) {
+		t.Error("40 a day, 80 left after a day, and 100 more")
+	}
+	unread := login("unread", 0, 0, 1)
+	unread.Read = time.Time{}
+	if at, _ := dry([]Login{unread}, noon); !at.IsZero() || warning(nil, noon) != "" {
+		t.Error("nothing is known, so nothing is said")
+	}
+	if at, _ := dry([]Login{login("empty", 90, 0, 2)}, noon); hours(at) != 0 {
+		t.Error("it is used up now:", hours(at))
+	}
+}
+
+// What is kept holds also for a task that is at work, until the person allows more.
+func TestKeepWhileATaskRuns(t *testing.T) {
+	_, dir := world(t, "a", "b")
+	fast(t)
+	put(dir("a"), "usage", uses(32, 50, 24*time.Hour)) // a comes first
+	put(dir("a"), "low", "")
+	says(t, "keep", "a", "10%")
+	j, out := must(t, "Add a line", options{On: "here"})
+	if j.Login != "b" || !strings.Contains(out, "10% left that you keep") || j.Spent.Cost < 0.3 {
+		t.Error("b should go on, and what a used should count:", j.Login, j.Spent, out)
+	}
+	os.Remove(filepath.Join(dir("a"), "low"))
+	put(dir("a"), "usage", uses(32, 90, 24*time.Hour))
+	put(dir("b"), "usage", uses(32, 100, 24*time.Hour))
+	logins(0)
+	if _, err := run("Add a line", options{On: "here"}, new(bytes.Buffer)); err == nil || !strings.Contains(err.Error(), "--use-kept") {
+		t.Error("nobody allowed it:", err)
+	}
+	if j, _ := must(t, "Add a line", options{On: "here", Kept: true}); j.Login != "a" {
+		t.Error("the person allowed it:", j.Login)
+	}
+	if out, err := colony().CombinedOutput(); err == nil || !strings.Contains(string(out), "nothing opened") {
+		t.Error("a chat needs a yes too:", string(out))
+	}
+	if s := says(t, "where"); !strings.Contains(s, "keeps 10%") || !strings.Contains(s, "At this week's pace") {
+		t.Error(s)
+	}
+	says(t, "keep", "a", "0")
+	if s := says(t); !strings.HasPrefix(s, "login .claude-a\n") || !strings.Contains(s, "ask what can wait") {
+		t.Error("nothing is kept any more:", s)
+	}
+	for _, n := range []string{"", "x", "-1", "100", "NaN"} {
+		if out, err := colony("keep", "a", n).CombinedOutput(); err == nil {
+			t.Error("not a percent:", n, string(out))
+		}
+	}
+}
+
+func TestKeepInTheCloud(t *testing.T) {
+	_, dir := world(t, "a", "b")
+	fast(t)
+	put(dir("a"), "usage", uses(32, 50, 24*time.Hour))
+	put(dir("a"), "mute", "")
+	says(t, "keep", "a", "10")
+	time.AfterFunc(2*time.Second, func() { put(dir("a"), "usage", uses(32, 91, 24*time.Hour)) })
+	j, out := must(t, "Add a line", options{})
+	if told, _ := os.ReadFile(filepath.Join(dir("a"), "told")); j.Login != "b" || !strings.HasSuffix(j.Branch, "-2") || !strings.Contains(string(told), "Stop here") {
+		t.Error("a should be told to stop, and b go on:", j.Login, j.Branch, string(told), out)
 	}
 }
 
