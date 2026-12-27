@@ -35,6 +35,7 @@ colony tell <task> "..."   give a task in the cloud or on another computer a mes
 colony again <task>        go on with a task that ended early, from where it stood
 colony stop <task>         end a task
 colony drop <task>         remove its copy and its branch, everywhere
+colony clean               drop all tasks of this project that are done and merged, and say why others stay
 `
 
 func main() {
@@ -81,6 +82,8 @@ func main() {
 		}
 		fail(j.drop())
 		j.forget()
+	case "clean":
+		fail(clean(os.Stdout))
 	case "jobs":
 		wd, _ := os.Getwd()
 		repo, err := project(wd)
