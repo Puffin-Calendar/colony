@@ -78,3 +78,18 @@ func TestCleanKeepsLateWork(t *testing.T) {
 		t.Error("the late work is gone:", err, out.String())
 	}
 }
+
+func TestOpenCleans(t *testing.T) {
+	repo, _ := world(t, "a")
+	merged, _ := must(t, "Add a line", options{On: "here"})
+	if _, err := git(repo, "merge", "-q", merged.Branch); err != nil {
+		t.Fatal(err)
+	}
+	open, _ := must(t, "Add a line", options{On: "here"})
+	says(t)
+	until(t, "the merged task goes by itself", func() bool { _, err := find(merged.ID); return err != nil })
+	turn("clean.lock")() // now it has looked at all tasks
+	if _, err := find(open.ID); err != nil || show(t, open, "who.txt") == "" {
+		t.Error("work that nobody merged is gone:", err)
+	}
+}
