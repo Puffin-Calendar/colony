@@ -191,7 +191,9 @@ func (j *Job) follow(out io.Writer) error {
 			j.over()
 			return fmt.Errorf("%s: %s", j.Where, short(why))
 		case word == taken && j.State != "running":
-			j.State = "running"
+			if j.State = "running"; j.Began.IsZero() {
+				j.Began = time.Now()
+			}
 			j.save()
 			fmt.Fprintf(out, "%s runs (%s)\n", j.ID, j.place())
 		case word == ordered && time.Now().After(hint):

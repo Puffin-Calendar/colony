@@ -30,7 +30,9 @@ type Job struct {
 	State                        string // waiting, running, done, failed, stopped; or left, when nobody waits for it any more
 	Order                        string // the ref of the order to do it, while another computer does it for us or we do it for another
 	Pid                          int
-	Started, Ended               time.Time
+	Started, Began, Ended        time.Time // given, first at work, at its end
+	Tried                        []string  // the logins it was on, the last one last
+	Changed, Why                 string    // what git says of its work, or why there is none
 	Spent                        spent
 }
 
@@ -252,6 +254,10 @@ func (j *Job) pick(tried map[string]bool, out io.Writer) (l Login, err error) {
 				}
 				l, full = x, false
 				j.Login, j.State = x.Name, "running"
+				j.Tried = append(j.Tried, x.Name)
+				if j.Began.IsZero() {
+					j.Began = time.Now()
+				}
 				j.save()
 				return
 			}
@@ -286,7 +292,8 @@ func (j *Job) fit(ls []Login, tried map[string]bool, on map[string]int) (_ []Log
 
 func (j *Job) finish(err error, out io.Writer) {
 	j.Ended, j.State = time.Now(), "done"
-	if err != nil {
+	if j.Changed, j.Why = "", ""; err != nil {
+		j.Why = short(err.Error())
 		if j.State = "failed"; errors.Is(err, errStopped) {
 			j.State = "stopped"
 		} else if j.URL != "" || j.away() && j.Order != "" {
@@ -297,8 +304,9 @@ func (j *Job) finish(err error, out io.Writer) {
 		}
 		return
 	}
-	j.save()
 	came, err := git(j.Repo, "diff", "--shortstat", j.Base+"..."+j.Branch)
+	j.Changed = came
+	j.save()
 	if err == nil && came == "" {
 		came, err = "no file changed", j.drop()
 	} else {
@@ -393,6 +401,7 @@ func (j *Job) stop(out io.Writer) error {
 	}
 	j.Ended, j.State = time.Now(), "stopped"
 	j.save()
+	j.remember()
 	if j.away() {
 		fmt.Fprintf(out, "%s ends it and keeps what is there; `colony again %s` goes on with it\n", j.Where, j.ID)
 	} else if j.URL != "" {
@@ -459,7 +468,7 @@ func (j *Job) work(l Login, out io.Writer) error {
 	close(ended)
 	inbox.Wait()
 	c.Wait()
-	j.Spent.Cost, j.Spent.Tokens = j.Spent.Cost+used.Cost, j.Spent.Tokens+used.Tokens // on top of the login before
+	j.Spent = j.Spent.plus(used) // on top of the login before
 	if failed {
 		return elsewhere{why: "stopped before the end: " + short(answer), limit: l.latest(10 * time.Minute).Refused.After(began)}
 	}
@@ -564,10 +573,12 @@ func (l Login) listen(r io.Reader, input io.Closer) (answer string, used spent, 
 		b, err := in.ReadBytes('\n')
 		var e struct {
 			Type, Result string
-			Cost         float64                                                                                              `json:"total_cost_usd"`
-			Models       map[string]struct{ InputTokens, OutputTokens, CacheReadInputTokens, CacheCreationInputTokens int64 } `json:"modelUsage"`
-			IsError      bool                                                                                                 `json:"is_error"`
-			Limit        struct {
+			Models       map[string]struct {
+				InputTokens, OutputTokens, CacheReadInputTokens, CacheCreationInputTokens int64
+				CostUSD                                                                   float64
+			} `json:"modelUsage"`
+			IsError bool `json:"is_error"`
+			Limit   struct {
 				Status   string
 				ResetsAt int64
 			} `json:"rate_limit_info"`
@@ -576,9 +587,13 @@ func (l Login) listen(r io.Reader, input io.Closer) (answer string, used spent, 
 		switch {
 		case e.Type == "result":
 			answer, failed = e.Result, e.IsError
-			used = spent{Cost: e.Cost} // each result counts from the start
-			for _, m := range e.Models {
-				used.Tokens += m.InputTokens + m.OutputTokens + m.CacheReadInputTokens + m.CacheCreationInputTokens
+			used = spent{} // each result counts from the start
+			most := -1.0
+			for name, m := range e.Models {
+				used = used.plus(spent{Cost: m.CostUSD, In: m.InputTokens + m.CacheCreationInputTokens, Cached: m.CacheReadInputTokens, Out: m.OutputTokens})
+				if m.CostUSD > most {
+					most, used.Model = m.CostUSD, name
+				}
 			}
 			input.Close()
 		case e.Type == "rate_limit_event" && e.Limit.Status == "rejected":
