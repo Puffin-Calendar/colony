@@ -22,6 +22,7 @@ colony computer            print the line that adds another computer to this pro
 colony lend                on that computer: do tasks for this one; "colony lend off" ends it
 colony check               do one tiny task in every place, to see that all works
 colony where               what is left on each login, and what each computer does
+colony stats               how long the tasks of this project took, and what they used
 colony login <name>        sign in again, or add a login
 colony version
 
@@ -82,6 +83,8 @@ func main() {
 		}
 		fail(j.drop())
 		j.forget()
+	case "stats":
+		fail(stats(os.Stdout))
 	case "clean":
 		fail(clean(os.Stdout))
 	case "jobs":

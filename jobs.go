@@ -31,6 +31,7 @@ type Job struct {
 	Order                        string // the ref of the order to do it, while another computer does it for us or we do it for another
 	Pid                          int
 	Started, Ended               time.Time
+	Spent                        spent
 }
 
 // options is what whoever gives a task may choose. What is empty, Colony chooses. Once is for a check, which says what
@@ -141,6 +142,7 @@ func (j *Job) do(out io.Writer) error {
 	j.save()
 	err := j.try(out)
 	j.finish(err, out)
+	j.remember()
 	return err
 }
 
@@ -453,10 +455,11 @@ func (j *Job) work(l Login, out io.Writer) error {
 	say(in, text)
 	ended, inbox := make(chan struct{}), sync.WaitGroup{}
 	inbox.Go(func() { j.inbox(ended) })
-	answer, failed := l.listen(io.TeeReader(pipe, log), in)
+	answer, used, failed := l.listen(io.TeeReader(pipe, log), in)
 	close(ended)
 	inbox.Wait()
 	c.Wait()
+	j.Spent.Cost, j.Spent.Tokens = j.Spent.Cost+used.Cost, j.Spent.Tokens+used.Tokens // on top of the login before
 	if failed {
 		return elsewhere{why: "stopped before the end: " + short(answer), limit: l.latest(10 * time.Minute).Refused.After(began)}
 	}
@@ -554,14 +557,16 @@ var watch = sync.OnceFunc(func() {
 
 // listen follows what a Claude Code writes and returns its last words. A login that is refused gets no work until then.
 // After an answer it gets no more messages, and ends when it has answered those that came before.
-func (l Login) listen(r io.Reader, input io.Closer) (answer string, failed bool) {
+func (l Login) listen(r io.Reader, input io.Closer) (answer string, used spent, failed bool) {
 	failed = true
 	in := bufio.NewReader(r)
 	for {
 		b, err := in.ReadBytes('\n')
 		var e struct {
 			Type, Result string
-			IsError      bool `json:"is_error"`
+			Cost         float64                                                                                              `json:"total_cost_usd"`
+			Models       map[string]struct{ InputTokens, OutputTokens, CacheReadInputTokens, CacheCreationInputTokens int64 } `json:"modelUsage"`
+			IsError      bool                                                                                                 `json:"is_error"`
 			Limit        struct {
 				Status   string
 				ResetsAt int64
@@ -571,12 +576,16 @@ func (l Login) listen(r io.Reader, input io.Closer) (answer string, failed bool)
 		switch {
 		case e.Type == "result":
 			answer, failed = e.Result, e.IsError
+			used = spent{Cost: e.Cost} // each result counts from the start
+			for _, m := range e.Models {
+				used.Tokens += m.InputTokens + m.OutputTokens + m.CacheReadInputTokens + m.CacheCreationInputTokens
+			}
 			input.Close()
 		case e.Type == "rate_limit_event" && e.Limit.Status == "rejected":
 			l.refuse(time.Unix(e.Limit.ResetsAt, 0))
 		}
 		if err != nil {
-			return answer, failed
+			return answer, used, failed
 		}
 	}
 }

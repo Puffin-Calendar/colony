@@ -63,7 +63,7 @@ the cloud did it"
 	asked "Make a branch" && git checkout -q -b fix/thing && git add . && git commit -qnm away
 	asked "Change both" && git add . && git commit -qnm one && git checkout -q --detach HEAD~1 && echo x > x && git add . && git commit -qnm two
 	asked "Break git" && ! asked "had to stop" && touch "$(git rev-parse --git-path index.lock)"
-	echo '{"type":"result","is_error":false,"result":"did it"}'
+	echo '{"type":"result","is_error":false,"result":"did it","total_cost_usd":0.25,"modelUsage":{"m":{"inputTokens":100,"outputTokens":400,"cacheReadInputTokens":500,"cacheCreationInputTokens":1000}}}'
 	;;
 *) echo "the stand-in does not know: $*" >&2; exit 1 ;;
 esac

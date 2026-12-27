@@ -83,6 +83,8 @@ every minute when it is quiet, puts its own commit in that place to take the tas
   Your deny rules hold either way. Colony also marks each project in which you use it as trusted, on each login that works
   there. So use it in projects whose code you know.
 - Your chat stays on its login. When that one is used up, `colony` opens a new chat on another.
+- `colony stats` shows how long the tasks of a project took and, for those on this computer, what they used. It reads
+  `history.jsonl` beside the settings, which gets a line for each task that ends and never leaves this computer.
 - Settings are in `~/.local/share/colony/config.json`: `logins`, `most` (tasks at once on one login), `model` and `mode`,
   the same for all logins.
 
