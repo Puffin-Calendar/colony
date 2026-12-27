@@ -106,8 +106,11 @@ every minute when it is quiet, puts its own commit in that place to take the tas
   Your deny rules hold either way. Colony also marks each project in which you use it as trusted, on each account that works
   there. So use it in projects whose code you know.
 - Your chat stays on its account. When that one is used up, `colony` opens a new chat on another.
-- `colony stats` shows the tasks of a project with their account, model, time and, for those on this computer, cost.
-  `colony stats <task>` shows all of one: what it was given and answered, what it changed, why it failed. Both read
+- `colony stats` shows the tasks of a project with their account, model, time and cost. `colony stats <task>` shows all of
+  one: what it was given and answered, its commits with their times, how long commands such as tests took, what it
+  changed, why it failed. Time in which this computer slept does not count, and a cloud task ends when the cloud was done.
+  The cloud counts its own tokens at the end, and Colony turns them into a cost with the prices in `stats.go`; that is
+  marked with ~ and a few percent too low. Tasks on other computers have no cost. Both read
   `history.jsonl` beside the settings. Each task that ends adds a line there, which stays on this computer.
 - Settings are in `~/.local/share/colony/config.json`: `logins` (your accounts), `most` (tasks at once on one), `model` and `mode`,
   the same for all accounts.

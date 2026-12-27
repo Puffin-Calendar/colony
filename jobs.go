@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +36,10 @@ type Job struct {
 	Tried                        []string  // the ids of the accounts it was on, the last one last
 	Changed, Why                 string    // what git says of its work, or why there is none
 	Spent                        spent
+	Away                         time.Duration `json:",omitempty"` // of its time, how long this computer slept or nobody was at work on it here
+	Week                         [2]float64    // percent left of its account's week at the start and the end; both zero when that says nothing
+	Steps                        []step        `json:",omitempty"`
+	ended                        time.Time     // when the last commit was made that says so, elsewhere
 }
 
 // options is what whoever gives a task may choose. What is empty, Colony chooses. Once is for a check, which says what
@@ -143,12 +148,58 @@ func (j *Job) do(out io.Writer) error {
 	}
 	defer hold(j.lock(), syscall.LOCK_EX).Close()
 	watch()
+	began := time.Now()
+	if last := j.quiet(); !last.IsZero() {
+		j.Away += began.Sub(last)
+	}
 	j.State, j.Pid, j.Ended = "waiting", os.Getpid(), time.Time{}
 	j.save()
 	err := j.try(out)
+	if j.Where == "here" {
+		j.Away += slept(began, time.Now())
+	}
+	j.share()
 	j.finish(err, out)
 	j.remember()
 	return err
+}
+
+// slept says how long the computer slept between two times. Go counts the time between them without the sleep, but not
+// between their dates.
+func slept(from, to time.Time) time.Duration {
+	if s := to.Round(0).Sub(from.Round(0)) - to.Sub(from); s > time.Second {
+		return s
+	}
+	return 0
+}
+
+// quiet is when a task here that somebody goes on with was last at work.
+func (j *Job) quiet() (last time.Time) {
+	if j.Where != "here" {
+		return last // elsewhere it may have gone on
+	}
+	logs, _ := filepath.Glob(home("jobs", j.ID+".*.jsonl"))
+	for _, f := range logs {
+		if i, err := os.Stat(f); err == nil && i.ModTime().After(last) {
+			last = i.ModTime()
+		}
+	}
+	return last
+}
+
+// share notes what its account had left when it began and has left now.
+func (j *Job) share() {
+	if j.Week[0] == 0 || len(j.Tried) != 1 {
+		j.Week = [2]float64{}
+		return
+	}
+	for _, l := range logins(time.Since(j.Began)) {
+		if l.ID == j.Login && l.Week <= j.Week[0] && l.Read.After(j.Began) { // else a new week has begun
+			j.Week[1] = l.Week
+			return
+		}
+	}
+	j.Week = [2]float64{}
 }
 
 // destination is where a task goes: where the person says, else to the cloud when the project is on GitHub, else here,
@@ -261,7 +312,7 @@ func (j *Job) pick(tried map[string]bool, out io.Writer) (l Login, err error) {
 				j.Login, j.State = x.ID, "running"
 				j.Tried = append(j.Tried, x.ID)
 				if j.Began.IsZero() {
-					j.Began = time.Now()
+					j.Began, j.Week[0] = time.Now(), x.Week
 				}
 				j.save()
 				return
@@ -303,7 +354,10 @@ func (j *Job) fit(ls []Login, tried map[string]bool, on map[string]int) (_ []Log
 }
 
 func (j *Job) finish(err error, out io.Writer) {
-	j.Ended, j.State = time.Now(), "done"
+	j.Ended, j.State = time.Now().Round(0), "done" // by its date, as Away counts the sleep
+	if j.ended.After(j.Began) && j.ended.Before(j.Ended) {
+		j.Ended = j.ended
+	}
 	if j.Changed, j.Why = "", ""; err != nil {
 		j.Why = short(err.Error())
 		if j.State = "failed"; errors.Is(err, errStopped) {
@@ -317,7 +371,7 @@ func (j *Job) finish(err error, out io.Writer) {
 		return
 	}
 	came, err := git(j.Repo, "diff", "--shortstat", j.Base+"..."+j.Branch)
-	j.Changed = came
+	j.Changed, j.Steps = came, j.steps()
 	j.save()
 	if err == nil && came == "" {
 		came, err = "no file changed", j.drop()
@@ -335,7 +389,7 @@ func (j *Job) took() time.Duration {
 	if end.IsZero() {
 		end = time.Now()
 	}
-	return end.Sub(j.Started).Round(time.Second)
+	return max(0, end.Sub(j.Started)-j.Away).Round(time.Second)
 }
 
 // drop removes a task's copy and its branches, everywhere. A copy here with work that is not committed stops it.
@@ -591,6 +645,8 @@ var watch = sync.OnceFunc(func() {
 func (l Login) listen(r io.Reader, input io.WriteCloser) (answer string, used spent, failed bool) {
 	failed = true
 	in := bufio.NewReader(r)
+	open, idle, last, commands := map[string]bool{}, false, time.Now(), time.Duration(0)
+	defer func() { used.Commands = commands }()
 	for {
 		b, err := in.ReadBytes('\n')
 		var e struct {
@@ -600,6 +656,8 @@ func (l Login) listen(r io.Reader, input io.WriteCloser) (answer string, used sp
 				CostUSD                                                                   float64
 			} `json:"modelUsage"`
 			IsError bool `json:"is_error"`
+			Subtype string
+			Message struct{ Content json.RawMessage }
 			Limit   struct {
 				Status   string
 				ResetsAt int64
@@ -610,6 +668,24 @@ func (l Login) listen(r io.Reader, input io.WriteCloser) (answer string, used sp
 			} `json:"rate_limit_info"`
 		}
 		json.Unmarshal(b, &e)
+		if now := time.Now(); idle || len(open) > 0 {
+			commands, last = commands+now.Sub(last), now
+		} else {
+			last = now
+		}
+		idle = e.Type == "result" || idle && e.Type != "assistant" && e.Subtype != "thinking_tokens" // it waits for what runs behind it
+		var parts []struct {
+			Type, ID string
+			Of       string `json:"tool_use_id"`
+		}
+		json.Unmarshal(e.Message.Content, &parts)
+		for _, p := range parts {
+			if p.Type == "tool_use" {
+				open[p.ID] = true
+			} else if p.Type == "tool_result" {
+				delete(open, p.Of)
+			}
+		}
 		switch {
 		case e.Type == "result":
 			answer, failed = e.Result, e.IsError
@@ -657,6 +733,7 @@ func (j *Job) cloud(l Login, out io.Writer) error {
 		"`git fetch origin "+branch+" && git checkout "+branch+"`. Push to this branch after each step. "+
 		"When all is done, push one last empty commit to it (`git commit --allow-empty`): "+
 		"its first line is `"+mark+"`, then an empty line, then your answer: what changed, what you tried, what is open, in a few lines. "+
+		"End its message with an empty line and what this command prints, which counts your tokens and shows no text; leave it out if it fails: `"+counts+"` "+
 		"Nobody reads this session: the task ends with that commit on this branch and with nothing else, also when no file changed. "+
 		"So push it yourself, whatever way this project has of its own to hand out work or to end it."+more)
 	if err := l.trust(j.Repo); err != nil {
@@ -763,6 +840,9 @@ func (j *Job) came() (at string, done bool, err error) {
 		return "", false, nil // nothing yet
 	}
 	if m, _ := git(j.Repo, "log", "-1", "--format=%B", at); at != j.Base && strings.HasPrefix(m, mark) { // a task may begin where another ended
+		when, _ := git(j.Repo, "log", "-1", "--format=%ct", at)
+		sec, _ := strconv.ParseInt(when, 10, 64)
+		j.ended = time.Unix(sec, 0) // this computer may have slept since then
 		return at, true, j.home(at, m)
 	}
 	return at, false, nil
@@ -770,7 +850,9 @@ func (j *Job) came() (at string, done bool, err error) {
 
 // home takes the answer out of the last commit from the cloud and gives the work a branch here.
 func (j *Job) home(at, message string) error {
-	answer, _, _ := strings.Cut(message, "\n\nCo-Authored-By:")
+	answer, used := counted(message) // before the cut, as it may stand on either side
+	answer, _, _ = strings.Cut(answer, "\n\nCo-Authored-By:")
+	j.Spent = j.Spent.plus(used)
 	j.Answer = strings.TrimSpace(strings.TrimPrefix(answer, mark))
 	if _, err := git(j.Repo, "diff", "--quiet", at+"^", at); err == nil {
 		at += "^" // it is empty, as it should be, so the branch goes without it
