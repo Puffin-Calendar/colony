@@ -24,7 +24,7 @@ colony check               do one tiny task in every place, to see that all work
 colony where               what is left on each account, and what each computer does
 colony stats [<task>]      what the tasks of this project took: time, account, model and cost, or all of one task
 colony login [<account>]   add an account, or sign in to one again
-colony rename <account> <new name>
+colony rename <account> <new name>   the name that you see and type
 colony version
 
 What the chat uses:

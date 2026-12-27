@@ -16,7 +16,7 @@ func TestNames(t *testing.T) {
 		{"main: team:ana@acme.example", "first account, ana"},
 		{"main:ana@acme.example team:Ana@gmail.example", "ana-acme, Ana-gmail"},
 		{"main:ana@acme.example team:ana@acme.example x:bo@acme.example", "ana-acme, ana-acme-2, bo"},
-		{"main:ana@acme.example team:ana@gmail.example:Home", "ana, Home"},
+		{"main:ana@acme.example team:ana@gmail.example:Home", "ana-acme, Home"},
 		{"main:ana@acme.example team:bo@gmail.example:ana", "ana-acme, ana"},
 		{"team:team@acme.example main:nonsense@ x:@nobody team:", "team-acme, nonsense, x, team"},
 		{"main:ana@acme.example team:ana@gmail.example x:bo@acme.example:Ana-Acme", "ana-acme-2, ana-gmail, Ana-Acme"},
@@ -164,7 +164,7 @@ func TestSetupAsksOnce(t *testing.T) {
 	if s := answer("add\nwhat?\nrename 3 x\nrename 2 At Home\n\n"); !strings.Contains(s, "2  ana-gmail ") || !strings.Contains(s, "2  At Home ") || strings.Contains(s, "main") || strings.Contains(s, dir("")) {
 		t.Error(s)
 	}
-	if ls := accounts(); len(ls) != 2 || ls[0].Name != "ana" || ls[1].Name != "At Home" {
+	if ls := accounts(); len(ls) != 2 || ls[0].Name != "ana-acme" || ls[1].Name != "At Home" {
 		t.Error(ls)
 	}
 	if s := answer("2\n"); !strings.Contains(s, "2  At Home ") || len(config().Logins) != 1 || config().Logins[0].Label != "At Home" {

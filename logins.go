@@ -35,22 +35,28 @@ func accounts() []Login {
 }
 
 // named fills in the names: what the person chose, else what stands before the @, with the domain's first part when
-// others have that too, and a number when even that is not enough.
+// others have that too, and a number when even that is not enough. Emails count also where the person chose a name, so
+// that a new name for one account changes no other.
 func named(ls []Login) []Login {
 	first := func(l Login) (name, domain string) {
 		name, domain, _ = strings.Cut(l.Email, "@")
 		domain, _, _ = strings.Cut(domain, ".")
-		return cmp.Or(l.Label, name, called(l.ID)), domain
+		return cmp.Or(name, called(l.ID)), domain
 	}
 	same, taken := map[string]int{}, map[string]bool{}
 	for _, l := range ls {
 		name, _ := first(l)
 		same[strings.ToLower(name)]++
+		if l.Label != "" && !strings.EqualFold(l.Label, name) {
+			same[strings.ToLower(l.Label)]++
+		}
 		taken[strings.ToLower(l.Label)] = true
 	}
 	for i, l := range ls {
 		name, domain := first(l)
-		if l.Label == "" {
+		if l.Label != "" {
+			name = l.Label
+		} else {
 			if same[strings.ToLower(name)] > 1 && domain != "" {
 				name += "-" + domain
 			}

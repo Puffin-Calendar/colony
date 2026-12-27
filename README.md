@@ -1,9 +1,9 @@
 # Colony
 
-Type `colony` in a project. It opens Claude Code on the login with the most room, and Claude can hand tasks to your
-other logins, to the cloud and to your other computers, all at the same time.
+Type `colony` in a project. It opens Claude Code on the account with the most room, and Claude can hand tasks to your
+other accounts, to the cloud and to your other computers, all at the same time.
 
-Colony itself uses no AI. It picks the login and the place by fixed rules, and Claude Code does the work.
+Colony itself uses no AI. It picks the account and the place by fixed rules, and Claude Code does the work.
 
 ## Start
 
@@ -13,19 +13,25 @@ Colony itself uses no AI. It picks the login and the place by fixed rules, and C
 The first line puts one program into `~/.local/bin`, after a check that it is the released one, and changes nothing else.
 The same line brings a newer Colony later. With Go you can also take `go install github.com/Puffin-Calendar/colony@latest`.
 
-The first time Colony asks which logins it may use, whether you want to add one or another computer, and does one tiny
-task in every place to show that all works. `colony setup` asks again, `colony help` lists all commands.
+The first time Colony shows the Claude accounts it found, and Enter takes them all. It asks whether you want to add
+another computer, and does one tiny task in every place to show that all works. `colony setup` asks again, `colony help`
+lists all commands.
 
 You need git and Claude Code; when Claude Code is missing, Colony offers to install it. It runs on macOS and Linux. On
 Windows it runs only inside WSL.
 
-## Another login
+## Another account
 
-`colony login work` signs in and asks whether the new login should have the settings of your first one. Then it copies
-what you made yourself: `settings.json`, `CLAUDE.md`, `keybindings.json`, skills, agents, commands, rules, output styles,
-themes and workflows. It never copies sign-ins, chats or history, overwrites nothing, and says what it left out because it
-may be secret, such as `env` in `settings.json`. Plugins come along by their names, and Claude Code fetches them. MCP
-servers do not: Claude Code keeps them in the file with your account.
+`colony login` signs in to one more account. Each gets its name from its email: `ana@acme.example` is `ana`, and with
+`ana@gmail.example` beside it they are `ana-acme` and `ana-gmail`. `colony rename ana-gmail "At home"` gives it another
+name. Commands take the name or the email, and `colony login <account>` signs in to one again. Colony reads the email
+from Claude Code's file on this computer and sends it nowhere. Claude sees it when it runs `colony where` in your chat.
+
+It asks whether the new account should have the settings of your first one. Then it copies what you made yourself:
+`settings.json`, `CLAUDE.md`, `keybindings.json`, skills, agents, commands, rules, output styles, themes and workflows.
+It never copies sign-ins, chats or history, overwrites nothing, and says what it left out because it may be secret, such
+as `env` in `settings.json`. Plugins come along by their names, and Claude Code fetches them. MCP servers do not: Claude
+Code keeps them in the file with your account.
 
 ## Another computer
 
@@ -34,6 +40,8 @@ Windows into WSL. It installs Colony there, and Claude Code when it is missing, 
 the project, and waits for tasks. If you like, it does so by itself from then on whenever that computer starts.
 
     colony run --on <computer> "task"
+
+With `--account` it takes the name that the account has on that computer.
 
 - git on the other computer must be able to push to the project. ssh between the computers is not needed.
 - It does only what your first computer has signed, for that project and that computer, and each task once. The line you
@@ -48,9 +56,9 @@ the project, and waits for tasks. If you like, it does so by itself from then on
 1. Claude does small things in the chat. For the rest it runs `colony run "task"`, several at once.
 2. Colony picks the place. Something that only this computer has: here. A project on GitHub: the cloud. Any other
    project: here, and when this computer is full another one.
-3. It picks the login. What is left of the five hours, times what is left of the week for each day until it resets,
+3. It picks the account. What is left of the five hours, times what is left of the week for each day until it resets,
    shared by the tasks that run there. Tasks leave 10% of each free for you, and a new
-   chat uses that when no login has more.
+   chat uses that when no account has more.
 4. The task gets its own copy of the project on its own branch, `colony/...`.
    While it works, `colony tell <task>` brings it a message, wherever it runs. It reads that after the step it is at.
 5. When it is done, Claude hears of it and tells you. Nothing is merged before you say so. Claude hears once for each
@@ -61,7 +69,7 @@ the project, and waits for tasks. If you like, it does so by itself from then on
    after a squashed merge, which git cannot tell from none. `colony clean` does the same at once and says why the others
    stay.
 
-A login that runs out in the middle hands the task to the next one, which goes on from what is there. When none is left,
+An account that runs out in the middle hands the task to the next one, which goes on from what is there. When none is left,
 the task waits for the next five hours of one. When you closed the chat, or a whole week is used up, `colony again <task>`
 goes on later. Colony never removes work that is not on a branch: when anything is in doubt it keeps the copy and says
 where it is.
@@ -80,26 +88,26 @@ every minute when it is quiet, puts its own commit in that place to take the tas
 - A task starts from the last commit. It does not see changed files that are not committed.
 - **Claude Code works without asking you first**, in the chat and in tasks. It checks each step itself and stops what
   looks risky (its mode `auto`). In the setup you can turn these checks off, as with `--dangerously-skip-permissions`.
-  Your deny rules hold either way. Colony also marks each project in which you use it as trusted, on each login that works
+  Your deny rules hold either way. Colony also marks each project in which you use it as trusted, on each account that works
   there. So use it in projects whose code you know.
-- Your chat stays on its login. When that one is used up, `colony` opens a new chat on another.
+- Your chat stays on its account. When that one is used up, `colony` opens a new chat on another.
 - `colony stats` shows the tasks of a project with their account, model, time and, for those on this computer, cost.
   `colony stats <task>` shows all of one: what it was given and answered, what it changed, why it failed. Both read
   `history.jsonl` beside the settings. Each task that ends adds a line there, which stays on this computer.
-- Settings are in `~/.local/share/colony/config.json`: `logins`, `most` (tasks at once on one login), `model` and `mode`,
-  the same for all logins.
+- Settings are in `~/.local/share/colony/config.json`: `logins` (your accounts), `most` (tasks at once on one), `model` and `mode`,
+  the same for all accounts.
 
 ## State
 
-Tried for real on 24 and 25 December 2026: three logins at once on one Mac and in the cloud, messages to a running cloud
+Tried for real on 24 and 25 December 2026: three accounts at once on one Mac and in the cloud, messages to a running cloud
 task, a chat that hands out tasks and merges them, a task that was stopped and went on. Also the install line's script on
 Ubuntu and Alpine, and lending through GitHub between two Colonies on one Mac: a task, a message to it, a stop, going on,
 and a forged order that was refused. Not tried yet: two real computers, and the start by itself after a restart. Tried
-only with stand-ins (`go test`): a login that runs out in the middle.
+only with stand-ins (`go test`): an account that runs out in the middle, and signing in twice with one account.
 
 ## Change it
 
-`go vet . && go test -race .` runs the tests. They use a stand-in for `claude` in `testdata/bin`, so they need no login and
+`go vet . && go test -race .` runs the tests. They use a stand-in for `claude` in `testdata/bin`, so they need no account and
 cost nothing. GitHub runs them on macOS, on Linux and on Windows in WSL for each push.
 
 ## License
