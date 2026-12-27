@@ -408,7 +408,7 @@ func (j *Job) forget() {
 
 const assignment = `%s
 
-You work alone on this, in a copy of the project on the branch %s. Nobody can answer a question: decide it yourself and say so at the end. Commit your work on this branch and leave every other branch alone. %s`
+You work alone on this, in a copy of the project on the branch %s. Nobody can answer a question: decide it yourself and say so at the end. Commit your work on this branch and leave every other branch alone. Open no issue and no pull request: whoever gave you this does that. %s`
 
 const goOn = "\n\nSomebody began this and had to stop. Look at git log, git status and the files first, and go on from there."
 
@@ -451,7 +451,11 @@ func (j *Job) work(l Login, out io.Writer) error {
 		text += goOn
 	}
 	say(in, text)
+	ended, inbox := make(chan struct{}), sync.WaitGroup{}
+	inbox.Go(func() { j.inbox(ended) })
 	answer, failed := l.listen(io.TeeReader(pipe, log), in)
+	close(ended)
+	inbox.Wait()
 	c.Wait()
 	if failed {
 		return elsewhere{why: "stopped before the end: " + short(answer), limit: l.latest(10 * time.Minute).Refused.After(began)}
@@ -461,20 +465,66 @@ func (j *Job) work(l Login, out io.Writer) error {
 }
 
 // say gives a message to a Claude Code that reads them one line at a time, also while it works.
-func say(to io.Writer, text string) {
+func say(to io.Writer, text string) error {
 	b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]string{"role": "user", "content": text}})
-	to.Write(append(b, '\n'))
+	_, err := to.Write(append(b, '\n'))
+	return err
 }
 
-// hear passes a message on to a task that is at work, and keeps it for a login that goes on with the task later.
-func (j *Job) hear(text string) {
+// hear passes a message on to a task that is at work, and keeps it for a login that goes on with the task later. The
+// Claude Code there reads it after the step it is at, and an error says that it has ended.
+func (j *Job) hear(text string) error {
 	if f, err := os.OpenFile(j.dir("said"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		fmt.Fprintf(f, "- %s\n", text)
 		f.Close()
 	}
 	if in, ok := workers.Load(j.ID); ok {
-		say(in.(io.Writer), text)
+		return say(in.(io.Writer), text)
 	}
+	return nil
+}
+
+// inbox passes on what post leaves beside the record of a task. Only the colony that started a Claude Code can write to
+// it, and tell is another one.
+func (j *Job) inbox(ended chan struct{}) {
+	for {
+		files, _ := filepath.Glob(home("jobs", j.ID+".*.msg")) // in the order in which they came
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil || j.hear(string(b)) != nil {
+				return // it stays, so post sees that nobody has read it
+			}
+			os.Remove(f)
+		}
+		select {
+		case <-ended:
+			return
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
+// post leaves a message for the inbox and waits until it is read, so that nobody believes in one that came too late.
+func (j *Job) post(text string) error {
+	f := home("jobs", fmt.Sprintf("%s.%d.msg", j.ID, time.Now().UnixNano()))
+	if err := os.WriteFile(f+".new", []byte(text), 0o600); err != nil {
+		return err
+	} else if err := os.Rename(f+".new", f); err != nil {
+		return err
+	}
+	for range 100 {
+		now, err := find(j.ID)
+		if !there(f) {
+			return nil
+		} else if err != nil || now.State != "running" && now.State != "waiting" {
+			os.Remove(f)
+			return fmt.Errorf("the message did not arrive: %s has ended", j.ID)
+		} else if now.State == "waiting" { // the next login reads it when it begins
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("%s has not taken the message yet; it does when it can", j.ID)
 }
 
 func (j *Job) model() string { return cmp.Or(j.Asked.Model, config().Model) }
@@ -684,6 +734,8 @@ func (j *Job) tell(text string) error {
 	}
 	if j.away() && j.Order != "" {
 		return j.send("tell", text)
+	} else if j.Where == "here" {
+		return j.post(text)
 	}
 	for _, l := range config().Logins {
 		if l.Name == j.Login && j.URL != "" {
@@ -694,7 +746,7 @@ func (j *Job) tell(text string) error {
 			return fmt.Errorf("the message did not arrive: %s", cmp.Or(short(s), "Claude Code gave no answer"))
 		}
 	}
-	return fmt.Errorf("only a task in the cloud or on another computer can get a message")
+	return fmt.Errorf("its login is not one of Colony's any more, so nobody can write to it")
 }
 
 var codes = regexp.MustCompile("\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)|\x1b[\\[(][0-9;?<>=]*[a-zA-Z]|[\x00-\x08\x0e-\x1f]")

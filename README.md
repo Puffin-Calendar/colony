@@ -52,7 +52,10 @@ the project, and waits for tasks. If you like, it does so by itself from then on
    shared by the tasks that run there. Tasks leave 10% of each free for you, and a new
    chat uses that when no login has more.
 4. The task gets its own copy of the project on its own branch, `colony/...`.
-5. When it is done, Claude hears of it and tells you. Nothing is merged before you say so.
+   While it works, `colony tell <task>` brings it a message, wherever it runs. It reads that after the step it is at.
+5. When it is done, Claude hears of it and tells you. Nothing is merged before you say so. Claude hears once for each
+   command, so it starts tasks that belong together with one, and they report together. Who does a task gives no tasks to
+   others: all goes through the chat that you talk with.
 6. The copy goes when the task is done. Its branch and log go after the merge: each time you open a chat, Colony drops the
    tasks of the project that are done and merged, in the background. All others stay until `colony drop <task>`, also
    after a squashed merge, which git cannot tell from none. `colony clean` does the same at once and says why the others
