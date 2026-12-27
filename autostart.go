@@ -75,7 +75,6 @@ func lendNoMore() error {
 			fmt.Println(err)
 		}
 	}
-	c.Lends = nil
 	fmt.Println("This computer does no more tasks for others. What it has of the projects stays in " + home("projects") + ".")
-	return save("config.json", c)
+	return settings(func(c *Config) { c.Lends = nil })
 }

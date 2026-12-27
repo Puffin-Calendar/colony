@@ -79,11 +79,10 @@ func known() bool {
 		fmt.Println("  none yet")
 		return false
 	}
-	c := config()
-	if c.Logins = signed; len(signed) > 1 && terminal() {
-		c.Logins = choose(signed, question("Which may Colony use? Enter for all, or numbers such as 1 3:"))
+	if len(signed) > 1 && terminal() {
+		signed = choose(signed, question("Which may Colony use? Enter for all, or numbers such as 1 3:"))
 	}
-	save("config.json", c)
+	fail(settings(func(c *Config) { c.Logins = signed }))
 	return true
 }
 
@@ -110,15 +109,16 @@ func setup() error {
 			fmt.Println(err)
 		}
 	}
-	c := config()
 	now := "no"
-	if c.Mode == free {
+	if config().Mode == free {
 		now = "yes"
 	}
-	c.Mode = mode(c.Mode, question("Claude Code checks each step itself and stops what looks risky. Skip all checks instead, as with\n"+
-		"--dangerously-skip-permissions? y or n, or Enter for "+now+":"))
-	save("config.json", c)
-	fmt.Printf("\nThat is %q in %s. Colony also trusts each project in which you use it.\n", c.Mode, home("config.json"))
+	answer := question("Claude Code checks each step itself and stops what looks risky. Skip all checks instead, as with\n" +
+		"--dangerously-skip-permissions? y or n, or Enter for " + now + ":")
+	if err := settings(func(c *Config) { c.Mode = mode(c.Mode, answer) }); err != nil {
+		return err
+	}
+	fmt.Printf("\nThat is %q in %s. Colony also trusts each project in which you use it.\n", config().Mode, home("config.json"))
 	wd, _ := os.Getwd()
 	if _, err := project(wd); err != nil {
 		fmt.Println("Done. In the folder of a project, `colony` opens a chat.")
@@ -166,13 +166,18 @@ func signIn(n string) error {
 	if err := attached(l.env(), u, "claude", "auth", "login"); err != nil {
 		return fmt.Errorf("the sign-in did not work: %v", err)
 	}
-	c := config()
-	if !slices.ContainsFunc(c.Logins, func(x Login) bool { return x.Name == n }) {
-		c.Logins = append(c.Logins, l)
-		save("config.json", c)
-		if one := c.Logins[0]; one.Name != n && yes("Use the settings and skills of "+one.Name+" there too?", true) {
-			fmt.Println(share(one, l))
+	var one Login // the first login, when this one is new
+	err := settings(func(c *Config) {
+		if !slices.ContainsFunc(c.Logins, func(x Login) bool { return x.Name == n }) {
+			c.Logins = append(c.Logins, l)
+			one = c.Logins[0]
 		}
+	})
+	if err != nil {
+		return err
+	}
+	if one.Name != "" && one.Name != n && yes("Use the settings and skills of "+one.Name+" there too?", true) {
+		fmt.Println(share(one, l))
 	}
 	logins(0)
 	return nil

@@ -82,19 +82,20 @@ func join(code string) (l Lend, err error) {
 	} else if l.Dir, err = clone(at); err != nil {
 		return l, err
 	}
-	c := config()
-	if c.Me == "" {
-		host, _ := os.Hostname()
-		host, _, _ = strings.Cut(strings.ToLower(host), ".")
-		c.Me = cmp.Or(strings.Join(word.FindAllString(host, -1), "-"), "computer") + "-" + strings.ToLower(rand.Text()[:4])
-	}
-	if i := slices.IndexFunc(c.Lends, func(x Lend) bool { return x.Project == l.Project }); i >= 0 {
-		l.Keys = slices.DeleteFunc(c.Lends[i].Keys, func(k []byte) bool { return string(k) == string(key) })
-		c.Lends = slices.Delete(c.Lends, i, i+1)
-	}
-	l.Keys = append(l.Keys, key)
-	c.Lends = append(c.Lends, l)
-	if err := save("config.json", c); err != nil {
+	err = settings(func(c *Config) {
+		if c.Me == "" {
+			host, _ := os.Hostname()
+			host, _, _ = strings.Cut(strings.ToLower(host), ".")
+			c.Me = cmp.Or(strings.Join(word.FindAllString(host, -1), "-"), "computer") + "-" + strings.ToLower(rand.Text()[:4])
+		}
+		if i := slices.IndexFunc(c.Lends, func(x Lend) bool { return x.Project == l.Project }); i >= 0 {
+			l.Keys = slices.DeleteFunc(c.Lends[i].Keys, func(k []byte) bool { return string(k) == string(key) })
+			c.Lends = slices.Delete(c.Lends, i, i+1)
+		}
+		l.Keys = append(l.Keys, key)
+		c.Lends = append(c.Lends, l)
+	})
+	if err != nil {
 		return l, err
 	}
 	if err := l.beat(); err != nil {
@@ -247,7 +248,9 @@ func (l Lend) look(refused map[string]bool) (work bool, err error) {
 		return true
 	})
 	seen, me, full, waits := map[string]int64{}, config().Me, false, map[string]bool{}
-	load("seen.json", &seen)
+	if err := load("seen.json", &seen); err != nil {
+		return work, err // without it an old order could come back
+	}
 	for _, line := range strings.Split(list, "\n") {
 		at, ref, _ := strings.Cut(line, " ")
 		raw, err := git(l.Dir, "cat-file", "commit", at)
@@ -305,7 +308,7 @@ func (l Lend) look(refused map[string]bool) (work bool, err error) {
 func room() bool {
 	on, at := running()
 	free := func(l Login) bool { return on[l.Name] < config().Most }
-	return at["here"] < slots && slices.ContainsFunc(rank(logins(10*time.Minute), on, time.Now()), free)
+	return at["here"] < slots && slices.ContainsFunc(rank(logins(10*time.Minute), on, time.Now(), keep), free)
 }
 
 // take puts our own commit in the place of an order. The other computer may take the order back at the same moment, and

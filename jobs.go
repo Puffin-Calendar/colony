@@ -40,10 +40,15 @@ type options struct {
 	Once             bool `json:",omitempty"`
 }
 
-func (j *Job) save()        { save(filepath.Join("jobs", j.ID+".json"), j) }
 func (j *Job) lock() string { return filepath.Join("jobs", j.ID+".lock") }
 func (j *Job) away() bool   { return j.Where != "here" && j.Where != "cloud" }
 func (j *Job) lent() bool   { return j.Where == "here" && j.Order != "" }
+
+func (j *Job) save() {
+	if err := save(filepath.Join("jobs", j.ID+".json"), j); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: what is known of it could not be saved: %v\n", j.ID, err)
+	}
+}
 
 func (j *Job) place() string {
 	if j.Login == "" {
@@ -274,7 +279,7 @@ func (j *Job) fit(ls []Login, tried map[string]bool, on map[string]int) (_ []Log
 			next = at
 		}
 	}
-	return rank(ls, on, now), next
+	return rank(ls, on, now, keep), next
 }
 
 func (j *Job) finish(err error, out io.Writer) {

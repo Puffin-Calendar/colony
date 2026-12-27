@@ -56,9 +56,7 @@ func git(dir string, args ...string) (string, error) {
 
 // push takes turns: when several tasks start from work that the remote does not have yet, only the first one uploads it.
 func push(repo string, args ...string) error {
-	if l := hold("git.lock", syscall.LOCK_EX); l != nil {
-		defer l.Close()
-	}
+	defer turn("git.lock")()
 	_, err := git(repo, append([]string{"-c", "http.postBuffer=200000000", "push", "-q", "--no-verify"}, args...)...)
 	return err
 }
@@ -109,9 +107,7 @@ func there(file string) bool { _, err := os.Lstat(file); return !os.IsNotExist(e
 // copy makes the private copy of the project in which a task works, on a branch of its own. It says whether that branch
 // was there already, so that it may hold work.
 func (j *Job) copy() (begun bool, err error) {
-	if l := hold("git.lock", syscall.LOCK_EX); l != nil { // git does not like two at once in the same repository
-		defer l.Close()
-	}
+	defer turn("git.lock")() // git does not like two at once in the same repository
 	if _, err := git(j.Repo, "rev-parse", "-q", "--verify", "refs/heads/"+j.Branch); err == nil {
 		begun = true
 	} else if _, err := git(j.Repo, "branch", j.Branch, j.Base); err != nil {
@@ -129,18 +125,14 @@ func (j *Job) copy() (begun bool, err error) {
 // GitHub.
 func (j *Job) stand(branch, from string) error {
 	j.leave(branch)
-	if l := hold("git.lock", syscall.LOCK_EX); l != nil {
-		defer l.Close()
-	}
+	defer turn("git.lock")()
 	_, err := git(j.Repo, "worktree", "add", "-q", "--no-checkout", "--no-track", "-B", branch, j.tree(), from)
 	return err
 }
 
 // leave removes that place again.
 func (j *Job) leave(branch string) {
-	if l := hold("git.lock", syscall.LOCK_EX); l != nil {
-		defer l.Close()
-	}
+	defer turn("git.lock")()
 	if there(j.tree()) {
 		git(j.Repo, "worktree", "remove", "--force", j.tree())
 		git(j.Repo, "branch", "-D", branch)
@@ -189,9 +181,7 @@ func (j *Job) back() error {
 // clean removes the copy, unless it holds something that is not committed.
 func (j *Job) clean() error {
 	j.end()
-	if l := hold("git.lock", syscall.LOCK_EX); l != nil { // while one goes, git can fail to make another
-		defer l.Close()
-	}
+	defer turn("git.lock")() // while one goes, git can fail to make another
 	if there(j.tree()) {
 		if _, err := git(j.Repo, "worktree", "remove", j.tree()); err != nil {
 			return fmt.Errorf("its copy stays in %s: %w", j.tree(), err)

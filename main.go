@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"runtime/debug"
 	"slices"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -40,6 +39,7 @@ colony drop <task>         remove its copy and its branch, everywhere
 
 func main() {
 	args := os.Args[1:]
+	fail(load("config.json", new(Config))) // or a slip in it would look like no settings at all
 	if len(args) > 1 && (args[1] == "--help" || args[1] == "-h") {
 		args = args[1:]
 	}
@@ -177,7 +177,7 @@ func open(args []string) error {
 	load("last.json", &last)
 	ls := logins(time.Hour)
 	on, _ := running()
-	order := rank(ls, on, time.Now())
+	order := forChat(ls, on, time.Now())
 	if slices.ContainsFunc(args, func(a string) bool { return slices.Contains([]string{"-c", "--continue", "-r", "--resume"}, a) }) {
 		if i := slices.IndexFunc(ls, func(l Login) bool { return l.Name == last[wd] }); i >= 0 {
 			order = ls[i : i+1] // a chat stays with the login it was made on
@@ -188,11 +188,7 @@ func open(args []string) error {
 		return fmt.Errorf("no login has room now")
 	}
 	l := order[0]
-	locked(func() {
-		load("last.json", &last)
-		last[wd] = l.Name
-		save("last.json", last)
-	})
+	change("last.json", &last, func() { last[wd] = l.Name })
 	if repo, err := project(wd); err == nil {
 		if err := l.trust(repo); err != nil {
 			fmt.Fprintln(os.Stderr, err) // then Claude Code asks
@@ -232,9 +228,7 @@ func leftover(wd string) (s string) {
 func where(out io.Writer) {
 	ls := logins(2 * time.Minute)
 	on, at := running()
-	now := time.Now()
-	sort.SliceStable(ls, func(a, b int) bool { return ls[a].room(on[ls[a].Name], now) > ls[b].room(on[ls[b].Name], now) })
-	for _, l := range ls {
+	for _, l := range byRoom(ls, on, time.Now(), keep) {
 		fmt.Fprintf(out, "%v   %d running\n", l, on[l.Name])
 	}
 	fmt.Fprintf(out, "%-12s %d running, room for %d\n", "here", at["here"], max(0, slots-at["here"]))
