@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -214,6 +215,7 @@ func serve() error {
 				last = time.Now()
 			}
 			if err = cmp.Or(err, l.beat()); err != nil {
+				l.unlock()
 				now += l.Project + ": " + err.Error() + ". It goes on trying.\n"
 			}
 		}
@@ -228,6 +230,22 @@ func serve() error {
 		}
 	}
 	return nil // somebody has turned it off
+}
+
+// stale is the age at which a lock on one of Colony's refs belongs to nobody any more: git holds one for a moment.
+var stale = time.Minute
+
+// unlock removes such locks. A git that was killed, or lost its power, leaves them, and no later one gets past them.
+func (l Lend) unlock() {
+	filepath.WalkDir(filepath.Join(l.Dir, ".git", "refs", "colony"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".lock") {
+			return nil
+		}
+		if i, err := d.Info(); err == nil && time.Since(i.ModTime()) > stale {
+			os.Remove(p)
+		}
+		return nil
+	})
 }
 
 // look does what new orders say, and ends a task whose order has gone. It is true while there is work.

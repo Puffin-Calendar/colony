@@ -469,3 +469,26 @@ func TestInstall(t *testing.T) {
 		t.Error(out, err)
 	}
 }
+
+// A computer that lost its power in the middle of a git command finds the lock of that command when it is back.
+func TestOldLock(t *testing.T) {
+	world(t, "a")
+	s := other(t)
+	dir := filepath.Join(s.home, "colony", "projects", "github.com-x-shop")
+	gone, _ := note(dir, "an order that is gone from the remote", noFiles(dir))
+	lock := filepath.Join(dir, ".git", "refs", "colony", "tasks", "x.1.lock")
+	os.MkdirAll(filepath.Dir(lock), 0o700)
+	os.WriteFile(lock, nil, 0o600)
+	os.Chtimes(lock, time.Now(), time.Now().Add(-time.Hour))
+	put(filepath.Dir(lock), "x.1", gone+"\n")
+	done := make(chan error, 1)
+	go func() { _, err := run("Add a line", options{On: "studio"}, new(bytes.Buffer)); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("it takes no more tasks:", s.read("said"))
+	}
+}
