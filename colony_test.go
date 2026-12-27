@@ -750,6 +750,9 @@ func TestStopAndAgain(t *testing.T) {
 	if s := says(t, "jobs"); !strings.HasPrefix(s, "stopped") || leftover(repo) != "" {
 		t.Error("stopped by the person, so nobody should go on by itself:", s)
 	}
+	if all := history(repo); len(all) != 1 || all[0].State != "stopped" {
+		t.Error("the history should know what was stopped:", all)
+	}
 
 	c = colony("again", id)
 	c.Start()
