@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"runtime"
 	"strings"
 	"syscall"
@@ -196,11 +197,13 @@ func TestStopAndTellOtherComputer(t *testing.T) {
 	c = colony("run", "--on", "studio", "Wait for a word")
 	c.Start()
 	atWork(t, 1)
-	for _, j := range jobs() {
-		if j.State == "running" {
-			id = j.ID
+	until(t, "it is known here that the new task runs", func() bool { // a moment after it began there
+		i := slices.IndexFunc(jobs(), func(j Job) bool { return j.State == "running" })
+		if i >= 0 {
+			id = jobs()[i].ID
 		}
-	}
+		return i >= 0
+	})
 	says(t, "stop", id)
 	c.Wait()
 	says(t, "drop", id)
