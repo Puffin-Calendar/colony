@@ -16,13 +16,14 @@ func clean(out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer turn("clean.lock")() // each chat that opens does this in the background
 	mine := slices.DeleteFunc(jobs(), func(j Job) bool { return j.Repo != repo })
 	if len(mine) == 0 {
 		fmt.Fprintln(out, "There are no tasks in this project.")
 		return nil
 	}
 	heads := "" // the branches that the remote has now; ours of it may be older
-	if address(repo) != "" {
+	if address(repo) != "" && slices.ContainsFunc(mine, func(j Job) bool { return j.State == "done" }) {
 		if err := fetch(repo, "heads", 0, "+refs/heads/*:refs/remotes/origin/*"); err != nil {
 			return err
 		}

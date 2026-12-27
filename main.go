@@ -35,7 +35,7 @@ colony tell <task> "..."   give a task in the cloud or on another computer a mes
 colony again <task>        go on with a task that ended early, from where it stood
 colony stop <task>         end a task
 colony drop <task>         remove its copy and its branch, everywhere
-colony clean               drop all tasks of this project that are done and merged, and say why others stay
+colony clean               drop the tasks that are done and merged, and say why others stay; each new chat does it too
 `
 
 func main() {
@@ -111,6 +111,7 @@ func main() {
 		fail(signIn(text(1)))
 	case "_usage":
 		logins(0)
+		clean(io.Discard) // what it cannot do now, the next chat that opens does
 	case "_hello":
 		b, _ := json.Marshal(map[string]string{"systemMessage": os.Getenv("COLONY_HELLO")})
 		fmt.Println(string(b))
@@ -197,7 +198,7 @@ func open(args []string) error {
 			fmt.Fprintln(os.Stderr, err) // then Claude Code asks
 		}
 	}
-	again := exec.Command(self, "_usage") // so the next start has new numbers without waiting for them
+	again := exec.Command(self, "_usage") // so the next start has new numbers without waiting for them, and merged tasks go
 	again.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	again.Start()
 
