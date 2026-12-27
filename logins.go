@@ -9,13 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"sort"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
-	_ "time/tzdata" // a small Linux has no time zones of its own
 )
 
 // Login is one Claude Code sign-in: a folder that CLAUDE_CONFIG_DIR points to. The usual one, ~/.claude, has no Dir.
@@ -24,21 +19,6 @@ type Login struct {
 	Dir   string `json:"dir,omitempty"`
 	Usage `json:"-"`
 }
-
-type Usage struct {
-	Five      float64   `json:"five"` // percent left of the five hours
-	Week      float64   `json:"week"` // percent left of the week
-	FiveReset time.Time `json:"five_reset"`
-	WeekReset time.Time `json:"week_reset"`
-	Read      time.Time `json:"read"`    // zero when it is not signed in
-	Asked     time.Time `json:"asked"`   // the last try, which may have failed
-	Refused   time.Time `json:"refused"` // it takes no work until then
-	SignInEnd time.Time `json:"signin_end"`
-}
-
-var margin = time.Minute // a limit ends by the clock of somebody else
-
-const keep = 10 // percent of each window that stays free for the person
 
 // folders finds what may be a login on this computer: ~/.claude and ~/.claude-*.
 func folders() []Login {
@@ -86,87 +66,6 @@ func (l Login) within(limit time.Duration, args ...string) []byte {
 	return out
 }
 
-var line = regexp.MustCompile(`(?m)^Current (session|week \(all models\)): (\d+)% used(?:.*resets (.+?) \((.+?)\))?`)
-
-// usage understands the text of `claude -p /usage`.
-func usage(text string, now time.Time) (u Usage, ok bool) {
-	found := 0
-	for _, m := range line.FindAllStringSubmatch(text, -1) {
-		used, _ := strconv.ParseFloat(m[2], 64)
-		if at := when(m[3], m[4], now); m[1] == "session" {
-			u.Five, u.FiveReset = 100-used, at
-		} else {
-			u.Week, u.WeekReset = 100-used, at
-		}
-		found++
-	}
-	u.Read = now
-	return u, found == 2
-}
-
-// when reads "Dec 24 at 9:50pm" in the time zone that stands behind it. The year is not in the text.
-func when(s, zone string, now time.Time) time.Time {
-	loc, err := time.LoadLocation(zone)
-	if err != nil {
-		loc = time.Local
-	}
-	for _, f := range []string{"Jan 2 at 3:04pm", "Jan 2 at 3pm"} {
-		if t, err := time.ParseInLocation(f, s, loc); err == nil {
-			t = t.AddDate(now.In(loc).Year(), 0, 0)
-			if t.Before(now.AddDate(0, -6, 0)) {
-				t = t.AddDate(1, 0, 0)
-			}
-			return t
-		}
-	}
-	return time.Time{}
-}
-
-// logins gives the logins Colony may use, with numbers no older than max. New ones come from Claude Code itself.
-func logins(max time.Duration) (ls []Login) {
-	locked(func() {
-		ls = config().Logins
-		known := map[string]Usage{}
-		load("usage.json", &known)
-		var wait sync.WaitGroup
-		for i := range ls {
-			ls[i].Usage = known[ls[i].Name]
-			if time.Since(ls[i].Asked) >= max {
-				wait.Go(ls[i].refresh)
-			}
-		}
-		wait.Wait()
-		for _, l := range ls {
-			known[l.Name] = l.Usage
-		}
-		save("usage.json", known)
-	})
-	return ls
-}
-
-// latest is a login with its numbers from now.
-func (l Login) latest(max time.Duration) Login {
-	for _, x := range logins(max) {
-		if x.Name == l.Name {
-			return x
-		}
-	}
-	return l
-}
-
-func (l *Login) refresh() {
-	me := l.status()
-	u, ok := usage(string(l.ask("-p", "/usage")), time.Now())
-	if !ok { // offline or slow for a moment: the old numbers are better than none
-		u = l.Usage
-	}
-	if me.LoggedIn != nil && !*me.LoggedIn {
-		u.Read = time.Time{}
-	}
-	u.Asked, u.Refused, u.SignInEnd = time.Now(), l.Refused, me.LoginExpiresAt
-	l.Usage = u
-}
-
 type status struct {
 	LoggedIn       *bool // nil when it did not answer
 	Email          string
@@ -179,66 +78,6 @@ func (l Login) status() (s status) {
 }
 
 func (s status) in() bool { return s.LoggedIn != nil && *s.LoggedIn }
-
-func (l Login) refuse(until time.Time) {
-	locked(func() {
-		known := map[string]Usage{}
-		load("usage.json", &known)
-		u := known[l.Name]
-		u.Refused = until.Add(margin)
-		known[l.Name] = u
-		save("usage.json", known)
-	})
-}
-
-// room says how much of the coming work a login should get: what is left of its five hours, times what it may use of
-// its week each day until the reset. So what would expire first is used first. The tasks on it share its room.
-func (l Login) room(running int, now time.Time) float64 {
-	five, week := l.Five, l.Week
-	if !l.FiveReset.IsZero() && now.After(l.FiveReset) {
-		five = 100
-	}
-	days := 7.0
-	if now.Before(l.WeekReset) {
-		days = max(0.5, l.WeekReset.Sub(now).Hours()/24)
-	} else if !l.WeekReset.IsZero() {
-		week = 100
-	}
-	if l.Read.IsZero() || now.Before(l.Refused) || five <= keep || week <= keep {
-		return 0
-	}
-	return (five - keep) * (week - keep) / days / float64(1+running)
-}
-
-// back is when a login that is signed in and has no room gets some again.
-func (l Login) back(now time.Time) (at time.Time) {
-	if l.Read.IsZero() {
-		return at
-	}
-	if l.Five <= keep {
-		at = l.FiveReset
-	}
-	if l.Week <= keep && l.WeekReset.After(at) {
-		at = l.WeekReset
-	}
-	if l.Refused.After(now) && l.Refused.After(at) {
-		at = l.Refused
-	}
-	return at
-}
-
-// rank puts the login that should get the next task first and leaves out those without room.
-func rank(ls []Login, running map[string]int, now time.Time) (out []Login) {
-	for _, l := range ls {
-		if l.room(running[l.Name], now) > 0 {
-			out = append(out, l)
-		}
-	}
-	sort.SliceStable(out, func(a, b int) bool {
-		return out[a].room(running[out[a].Name], now) > out[b].room(running[out[b].Name], now)
-	})
-	return out
-}
 
 // trust tells Claude Code on this login that the person trusts a project, the way its page on permissions describes.
 // Otherwise each login asks once for each project, and the cloud does not start. Using Colony in a project says it.
@@ -306,6 +145,9 @@ func (l Login) String() string {
 	}
 	s := fmt.Sprintf("%-12s five hours %3.0f%% left%s   week %3.0f%% left%s", l.Name,
 		l.Five, fresh(l.FiveReset, "at 15:04"), l.Week, fresh(l.WeekReset, "Mon 15:04"))
+	if l.Asked.Sub(l.Read) > time.Minute {
+		s += "   as of " + l.Read.Local().Format("Mon 15:04") + ", it has not answered since"
+	}
 	if time.Now().Before(l.Refused) {
 		s += "   takes no work until " + l.Refused.Local().Format("Mon 15:04")
 	}

@@ -53,6 +53,15 @@ func TestUsage(t *testing.T) {
 	if y := when("Jan 2 at 3pm", "UTC", time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)).Year(); y != 2027 {
 		t.Error("over the turn of the year:", y)
 	}
+	for _, s := range []string{"Jan 2, 2027 at 2am", "Jan 2, 2027 at 2:00am"} { // so Claude Code names a day of another year
+		if at := when(s, "America/Los_Angeles", noon); !at.Equal(time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)) {
+			t.Errorf("%s is read as %v", s, at)
+		}
+	}
+	old := Login{Name: "a", Usage: Usage{Five: 40, Week: 90, Read: noon, Asked: noon.Add(time.Hour)}}
+	if s := old.String(); !strings.Contains(s, "has not answered since") {
+		t.Error("old numbers should say that they are old:", s)
+	}
 }
 
 func login(name string, five, week float64, days int) Login {
@@ -66,7 +75,7 @@ func TestRank(t *testing.T) {
 	on := map[string]int{}
 	var got []string
 	for range 7 {
-		l := rank(ls, on, noon)[0].Name
+		l := rank(ls, on, noon, keep)[0].Name
 		on[l]++
 		got = append(got, l)
 	}
@@ -76,11 +85,48 @@ func TestRank(t *testing.T) {
 	if got[0] != "soon" || on["soon"] <= on["week"] || on["week"] == 0 {
 		t.Error("what resets first should get most, but not all:", got)
 	}
-	if login("reserve", 10, 90, 1).room(0, noon) > 0 || login("reserve", 11, 90, 1).room(0, noon) == 0 {
+	if login("reserve", 10, 90, 1).room(0, noon, keep) > 0 || login("reserve", 11, 90, 1).room(0, noon, keep) == 0 {
 		t.Error("a tenth of each window stays free")
 	}
-	if r := login("used", 0, 90, 1).room(0, noon.Add(2*time.Hour)); r == 0 {
+	if r := login("used", 0, 90, 1).room(0, noon.Add(2*time.Hour), keep); r == 0 {
 		t.Error("after the reset a login has room again")
+	}
+}
+
+func TestChatMayUseTheReserve(t *testing.T) {
+	low, lower, empty := login("low", 9, 90, 1), login("lower", 90, 4, 1), login("empty", 0, 90, 1)
+	if got := forChat([]Login{empty, lower, low}, nil, noon); len(got) != 2 || got[0].Name != "low" {
+		t.Error("what tasks leave free is for the person:", got)
+	}
+	if got := forChat([]Login{low, login("free", 20, 20, 6)}, nil, noon); len(got) != 1 || got[0].Name != "free" {
+		t.Error("the reserve comes last:", got)
+	}
+	if got := rank([]Login{low, lower}, nil, noon, keep); len(got) > 0 {
+		t.Error("a task took the reserve:", got)
+	}
+}
+
+func TestSettings(t *testing.T) {
+	world(t, "a")
+	var wait sync.WaitGroup
+	for i := range 20 {
+		wait.Go(func() {
+			settings(func(c *Config) { c.Logins = append(c.Logins, Login{Name: fmt.Sprint("x", i)}) })
+		})
+	}
+	wait.Wait()
+	if n := len(config().Logins); n != 21 {
+		t.Error("changes at the same moment were lost:", n)
+	}
+	put(home(), "config.json", "{broken")
+	if settings(func(c *Config) { c.Model = "x" }) == nil {
+		t.Error("nobody was told that the settings cannot be read")
+	}
+	if out, err := colony("where").CombinedOutput(); err == nil || !strings.Contains(string(out), "config.json") {
+		t.Error("it should name the broken file:", string(out))
+	}
+	if b, _ := os.ReadFile(home("config.json")); string(b) != "{broken" {
+		t.Error("what the person wrote is gone:", string(b))
 	}
 }
 
@@ -569,6 +615,9 @@ func TestUsageStays(t *testing.T) {
 	os.Remove(filepath.Join(dir("a"), "usage"))
 	if l := logins(0)[0]; l.Five != 68 || l.Read.IsZero() || time.Since(l.Asked) > time.Minute {
 		t.Error("one bad moment, and the login is gone:", l)
+	}
+	if asked := logins(time.Hour)[0].Asked; !asked.Equal(logins(time.Hour)[0].Asked) || time.Since(asked) > time.Minute {
+		t.Error("with new numbers nothing should be asked again, as each question takes seconds")
 	}
 	put(dir("a"), "out", "")
 	if l := logins(0)[0]; !l.Read.IsZero() {

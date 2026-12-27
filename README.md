@@ -49,7 +49,8 @@ the project, and waits for tasks. If you like, it does so by itself from then on
 2. Colony picks the place. Something that only this computer has: here. A project on GitHub: the cloud. Any other
    project: here, and when this computer is full another one.
 3. It picks the login. What is left of the five hours, times what is left of the week for each day until it resets,
-   shared by the tasks that run there. 10% of each stays free for you.
+   shared by the tasks that run there. Tasks leave 10% of each free for you, and a new
+   chat uses that when no login has more.
 4. The task gets its own copy of the project on its own branch, `colony/...`.
 5. When it is done, Claude hears of it and tells you. Nothing is merged before you say so.
 
