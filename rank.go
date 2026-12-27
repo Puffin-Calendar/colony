@@ -6,13 +6,13 @@ import (
 	"time"
 )
 
-// This file decides which login gets work. It reads no file, starts no program and gets the time from its caller, so a
+// This file decides which account gets work. It reads no file, starts no program and gets the time from its caller, so a
 // new rule costs nothing at run time and a test can try it with plain numbers.
 
 // keep is the percent of each window that tasks leave free for the person. A chat of the person may use it.
 const keep = 10
 
-// room says how much of the coming work a login should get: what is left of its five hours, times what it may use of
+// room says how much of the coming work an account should get: what is left of its five hours, times what it may use of
 // its week each day until the reset. So what would expire first is used first. The tasks on it share its room. The
 // percent in spare are not for this work.
 func (l Login) room(running int, now time.Time, spare float64) float64 {
@@ -32,7 +32,7 @@ func (l Login) room(running int, now time.Time, spare float64) float64 {
 	return (five - spare) * (week - spare) / days / float64(1+running)
 }
 
-// back is when a login that is signed in and has no room gets some again.
+// back is when an account that is signed in and has no room gets some again.
 func (l Login) back(now time.Time) (at time.Time) {
 	if l.Read.IsZero() {
 		return at
@@ -49,21 +49,21 @@ func (l Login) back(now time.Time) (at time.Time) {
 	return at
 }
 
-// byRoom puts the login that should get the next work first.
+// byRoom puts the account that should get the next work first.
 func byRoom(ls []Login, running map[string]int, now time.Time, spare float64) []Login {
 	ls = slices.Clone(ls)
 	slices.SortStableFunc(ls, func(a, b Login) int {
-		return cmp.Compare(b.room(running[b.Name], now, spare), a.room(running[a.Name], now, spare))
+		return cmp.Compare(b.room(running[b.ID], now, spare), a.room(running[a.ID], now, spare))
 	})
 	return ls
 }
 
-// rank is byRoom without the logins that have no room.
+// rank is byRoom without the accounts that have no room.
 func rank(ls []Login, running map[string]int, now time.Time, spare float64) []Login {
-	return slices.DeleteFunc(byRoom(ls, running, now, spare), func(l Login) bool { return l.room(running[l.Name], now, spare) == 0 })
+	return slices.DeleteFunc(byRoom(ls, running, now, spare), func(l Login) bool { return l.room(running[l.ID], now, spare) == 0 })
 }
 
-// forChat ranks the logins for a chat of the person, who gets what tasks leave free when nothing else is left.
+// forChat ranks the accounts for a chat of the person, who gets what tasks leave free when nothing else is left.
 func forChat(ls []Login, running map[string]int, now time.Time) []Login {
 	if out := rank(ls, running, now, keep); len(out) > 0 {
 		return out

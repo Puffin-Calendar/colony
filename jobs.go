@@ -26,12 +26,12 @@ import (
 type Job struct {
 	ID, Task, Repo, Branch, Base string
 	Asked                        options
-	Where, Login, URL, Answer    string // Where is here, cloud, or the name of another computer
+	Where, Login, URL, Answer    string // Where is here, cloud, or the name of another computer; Login is the id of an account
 	State                        string // waiting, running, done, failed, stopped; or left, when nobody waits for it any more
 	Order                        string // the ref of the order to do it, while another computer does it for us or we do it for another
 	Pid                          int
 	Started, Began, Ended        time.Time // given, first at work, at its end
-	Tried                        []string  // the logins it was on, the last one last
+	Tried                        []string  // the ids of the accounts it was on, the last one last
 	Changed, Why                 string    // what git says of its work, or why there is none
 	Spent                        spent
 }
@@ -57,7 +57,8 @@ func (j *Job) place() string {
 	if j.Login == "" {
 		return j.Where
 	}
-	return j.Where + ", login " + j.Login
+	name, _ := labels()
+	return j.Where + ", account " + name(j.Login)
 }
 
 // jobs lists every task. One whose colony has ended, for whatever reason, no longer holds its lock.
@@ -124,7 +125,7 @@ func run(task string, asked options, out io.Writer) (*Job, error) {
 	}
 	j := &Job{ID: name(task), Task: task, Asked: asked, Repo: repo, Base: base, Started: time.Now()}
 	j.Branch = "colony/" + j.ID
-	if j.Where, err = destination(repo, asked.On); err != nil {
+	if j.Where, err = destination(repo, asked); err != nil {
 		return nil, err
 	}
 	if s, _ := git(wd, "status", "--porcelain"); s != "" {
@@ -150,13 +151,14 @@ func (j *Job) do(out io.Writer) error {
 
 // destination is where a task goes: where the person says, else to the cloud when the project is on GitHub, else here,
 // and to another computer when this one is full.
-func destination(repo, on string) (string, error) {
+func destination(repo string, asked options) (string, error) {
+	on := asked.On
 	_, at := running()
 	if on == "here" || on == "cloud" {
 		return on, nil
 	} else if on == "" && github(repo) {
 		return "cloud", nil
-	} else if on == "" && at["here"] < slots {
+	} else if on == "" && (at["here"] < slots || asked.Login != "") { // the account is one of this computer
 		return "here", nil
 	}
 	others, err := computers(repo)
@@ -173,7 +175,7 @@ func destination(repo, on string) (string, error) {
 
 func github(repo string) bool { return strings.Contains(address(repo), "github.com") }
 
-// elsewhere is a failure that another login may not have. The same login may go on too when its limit is over, and once
+// elsewhere is a failure that another account may not have. The same account may go on too when its limit is over, and once
 // more when its session just went quiet.
 type elsewhere struct {
 	why          string
@@ -182,7 +184,7 @@ type elsewhere struct {
 
 func (e elsewhere) Error() string { return e.why }
 
-// try gives the task to a login, and to the next one when that one has no room after all.
+// try gives the task to an account, and to the next one when that one has no room after all.
 func (j *Job) try(out io.Writer) (err error) {
 	if j.away() {
 		return j.follow(out)
@@ -191,7 +193,7 @@ func (j *Job) try(out io.Writer) (err error) {
 	if j.URL != "" { // its cloud session may have gone on without us
 		j.State = "running"
 		j.save()
-		if err = j.wait(Login{Name: j.Login}); err == nil {
+		if err = j.wait(Login{ID: j.Login}); err == nil {
 			return nil
 		}
 	}
@@ -208,7 +210,8 @@ func (j *Job) try(out io.Writer) (err error) {
 			if ending.Load() {
 				select {} // the program ends here, and nothing new may begin
 			}
-			fmt.Fprintf(out, "%s: login %s: %v\n", j.ID, j.Login, err)
+			name, _ := labels()
+			fmt.Fprintf(out, "%s: account %s: %v\n", j.ID, name(j.Login), err)
 			j.State = "waiting" // it gives its place to others while it looks for a new one
 			j.save()
 		}
@@ -231,14 +234,14 @@ func (j *Job) try(out io.Writer) (err error) {
 	}
 }
 
-// pick waits until a login and a place on this computer are free and takes them. A task that has begun also waits for
-// the next five hours of a login; a new one says at once that there is no room.
+// pick waits until an account and a place on this computer are free and takes them. A task that has begun also waits for
+// the next five hours of an account; a new one says at once that there is no room.
 func (j *Job) pick(tried map[string]bool, out io.Writer) (l Login, err error) {
 	begun, said := j.URL != "" || there(j.tree()), time.Time{}
 	for ; !halted(j.ID); time.Sleep(3 * time.Second) {
 		ls, c := logins(10*time.Minute), config()
 		if len(ls) == 0 {
-			return l, fmt.Errorf("Colony knows no login yet: colony setup")
+			return l, fmt.Errorf("Colony knows no account yet: colony setup")
 		}
 		full, next := false, time.Time{}
 		locked(func() {
@@ -248,13 +251,13 @@ func (j *Job) pick(tried map[string]bool, out io.Writer) (l Login, err error) {
 			}
 			ls, next = j.fit(ls, tried, on)
 			for _, x := range ls {
-				if on[x.Name] >= c.Most {
+				if on[x.ID] >= c.Most {
 					full = true
 					continue
 				}
 				l, full = x, false
-				j.Login, j.State = x.Name, "running"
-				j.Tried = append(j.Tried, x.Name)
+				j.Login, j.State = x.ID, "running"
+				j.Tried = append(j.Tried, x.ID)
 				if j.Began.IsZero() {
 					j.Began = time.Now()
 				}
@@ -262,25 +265,25 @@ func (j *Job) pick(tried map[string]bool, out io.Writer) (l Login, err error) {
 				return
 			}
 		})
-		if l.Name != "" {
+		if l.ID != "" {
 			return l, nil
 		} else if !full && !begun {
-			return l, fmt.Errorf("no login has room for this now; `colony where` shows when")
+			return l, fmt.Errorf("no account has room for this now; `colony where` shows when")
 		} else if !full && next.IsZero() {
-			return l, fmt.Errorf("no login can go on with this now")
+			return l, fmt.Errorf("no account can go on with this now")
 		} else if !full && !next.Equal(said) {
 			said = next
-			fmt.Fprintf(out, "%s waits until %s, when a login has room again\n", j.ID, next.Local().Format("15:04"))
+			fmt.Fprintf(out, "%s waits until %s, when an account has room again\n", j.ID, next.Local().Format("15:04"))
 		}
 	}
 	return l, nil
 }
 
-// fit gives the logins that can take the task now, the best first, and when the next one gets room in the coming hours.
+// fit gives the accounts that can take the task now, the best first, and when the next one gets room in the coming hours.
 func (j *Job) fit(ls []Login, tried map[string]bool, on map[string]int) (_ []Login, next time.Time) {
 	now := time.Now()
 	ls = slices.DeleteFunc(slices.Clone(ls), func(x Login) bool {
-		return tried[x.Name] || j.Asked.Login != "" && j.Asked.Login != x.Name
+		return tried[x.ID] || j.Asked.Login != "" && j.Asked.Login != x.ID
 	})
 	for _, x := range ls {
 		if at := x.back(now); at.After(now) && at.Sub(now) < 5*time.Hour && (next.IsZero() || at.Before(next)) {
@@ -354,7 +357,7 @@ func (j *Job) drop() error {
 	if j.Where == "here" {
 		return nil
 	}
-	left, err := git(j.Repo, "ls-remote", "origin", "refs/heads/colony/"+j.ID+"*") // one for each login that worked on it
+	left, err := git(j.Repo, "ls-remote", "origin", "refs/heads/colony/"+j.ID+"*") // one for each account that worked on it
 	if refs := regexp.MustCompile(`refs/\S+`).FindAllString(left, -1); len(refs) > 0 {
 		err = push(j.Repo, append([]string{"origin", "--delete"}, refs...)...)
 	}
@@ -423,8 +426,8 @@ You work alone on this, in a copy of the project on the branch %s. Nobody can an
 
 const goOn = "\n\nSomebody began this and had to stop. Look at git log, git status and the files first, and go on from there."
 
-// work does the task with a second Claude Code on this computer. What a login that ran out has written stays in the
-// copy, and the next login goes on from it.
+// work does the task with a second Claude Code on this computer. What an account that ran out has written stays in the
+// copy, and the next account goes on from it.
 func (j *Job) work(l Login, out io.Writer) error {
 	begun := there(j.tree())
 	if begun {
@@ -439,7 +442,7 @@ func (j *Job) work(l Login, out io.Writer) error {
 	c := exec.Command("sh", "-c", line)
 	c.Env, c.WaitDelay = l.env(), 5*time.Second // what it started may outlive it and keep its output open
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	log, err := os.Create(home("jobs", j.ID+"."+l.Name+".jsonl"))
+	log, err := os.Create(home("jobs", j.ID+"."+l.ID+".jsonl"))
 	if err != nil {
 		return err
 	}
@@ -468,7 +471,7 @@ func (j *Job) work(l Login, out io.Writer) error {
 	close(ended)
 	inbox.Wait()
 	c.Wait()
-	j.Spent = j.Spent.plus(used) // on top of the login before
+	j.Spent = j.Spent.plus(used) // on top of the account before
 	if failed {
 		return elsewhere{why: "stopped before the end: " + short(answer), limit: l.latest(10 * time.Minute).Refused.After(began)}
 	}
@@ -483,7 +486,7 @@ func say(to io.Writer, text string) error {
 	return err
 }
 
-// hear passes a message on to a task that is at work, and keeps it for a login that goes on with the task later. The
+// hear passes a message on to a task that is at work, and keeps it for an account that goes on with the task later. The
 // Claude Code there reads it after the step it is at, and an error says that it has ended.
 func (j *Job) hear(text string) error {
 	if f, err := os.OpenFile(j.dir("said"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
@@ -531,7 +534,7 @@ func (j *Job) post(text string) error {
 		} else if err != nil || now.State != "running" && now.State != "waiting" {
 			os.Remove(f)
 			return fmt.Errorf("the message did not arrive: %s has ended", j.ID)
-		} else if now.State == "waiting" { // the next login reads it when it begins
+		} else if now.State == "waiting" { // the next account reads it when it begins
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -564,7 +567,7 @@ var watch = sync.OnceFunc(func() {
 	}()
 })
 
-// listen follows what a Claude Code writes and returns its last words. A login that is refused gets no work until then.
+// listen follows what a Claude Code writes and returns its last words. An account that is refused gets no work until then.
 // After an answer it gets no more messages, and ends when it has answered those that came before.
 func (l Login) listen(r io.Reader, input io.Closer) (answer string, used spent, failed bool) {
 	failed = true
@@ -613,7 +616,7 @@ const (
 // cloud opens a session of Claude Code in the cloud and waits for its branch. Everything comes back through git.
 func (j *Job) cloud(l Login, out io.Writer) error {
 	branch, from, more := j.Branch, j.Base, ""
-	if j.URL != "" { // the login before this one ran out; its session may wake up again, so this one gets its own branch
+	if j.URL != "" { // the account before this one ran out; its session may wake up again, so this one gets its own branch
 		if _, done, err := j.came(); done { // it did
 			return err
 		}
@@ -737,14 +740,14 @@ func (j *Job) home(at, message string) error {
 	return nil
 }
 
-// empty asks whether a login has used up a window that has not ended yet.
+// empty asks whether an account has used up a window that has not ended yet.
 func (l Login) empty() bool {
 	l = l.latest(fresh)
 	now := time.Now()
 	return !l.Read.IsZero() && (l.Five < 1 && now.Before(l.FiveReset) || l.Week < 1 && now.Before(l.WeekReset))
 }
 
-// alone says that no other login could go on with the task, while this one gets room again in the coming hours.
+// alone says that no other account could go on with the task, while this one gets room again in the coming hours.
 func (j *Job) alone(l Login) bool {
 	on, _ := running()
 	ls, _ := j.fit(logins(fresh), nil, on)
@@ -762,7 +765,7 @@ func (j *Job) tell(text string) error {
 		return j.post(text)
 	}
 	for _, l := range config().Logins {
-		if l.Name == j.Login && j.URL != "" {
+		if l.ID == j.Login && j.URL != "" {
 			s := string(l.within(time.Minute, "-p", text, "--cloud", filepath.Base(j.URL), "--output-format", "json")) // on a busy computer it takes half a minute
 			if strings.Contains(s, `"ok":true`) {
 				return nil
@@ -770,7 +773,7 @@ func (j *Job) tell(text string) error {
 			return fmt.Errorf("the message did not arrive: %s", cmp.Or(short(s), "Claude Code gave no answer"))
 		}
 	}
-	return fmt.Errorf("its login is not one of Colony's any more, so nobody can write to it")
+	return fmt.Errorf("its account is not one of Colony's any more, so nobody can write to it")
 }
 
 var codes = regexp.MustCompile("\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)|\x1b[\\[(][0-9;?<>=]*[a-zA-Z]|[\x00-\x08\x0e-\x1f]")

@@ -42,7 +42,7 @@ func TestUsage(t *testing.T) {
 	if w := time.Date(2026, 12, 25, 5, 50, 0, 0, time.UTC); !u.FiveReset.Equal(w) {
 		t.Error("five hours reset at", u.FiveReset.UTC())
 	}
-	if s := (Login{Name: "a", Usage: Usage{Five: 40, Week: 100, Read: time.Now()}}).String(); !strings.HasSuffix(s, "five hours  40% left   week 100% left") {
+	if s := (Login{ID: "a", Usage: Usage{Five: 40, Week: 100, Read: time.Now()}}).String(); !strings.HasSuffix(s, "five hours  40% left   week 100% left") {
 		t.Error("there is no end to show when none was named:", s)
 	}
 	if w := time.Date(2026, 12, 28, 19, 0, 0, 0, time.UTC); !u.WeekReset.Equal(w) {
@@ -59,14 +59,14 @@ func TestUsage(t *testing.T) {
 			t.Errorf("%s is read as %v", s, at)
 		}
 	}
-	old := Login{Name: "a", Usage: Usage{Five: 40, Week: 90, Read: noon, Asked: noon.Add(time.Hour)}}
+	old := Login{ID: "a", Usage: Usage{Five: 40, Week: 90, Read: noon, Asked: noon.Add(time.Hour)}}
 	if s := old.String(); !strings.Contains(s, "has not answered since") {
 		t.Error("old numbers should say that they are old:", s)
 	}
 }
 
 func login(name string, five, week float64, days int) Login {
-	return Login{Name: name, Usage: Usage{Five: five, Week: week, FiveReset: noon.Add(time.Hour), WeekReset: noon.AddDate(0, 0, days), Read: noon}}
+	return Login{ID: name, Usage: Usage{Five: five, Week: week, FiveReset: noon.Add(time.Hour), WeekReset: noon.AddDate(0, 0, days), Read: noon}}
 }
 
 func TestRank(t *testing.T) {
@@ -76,7 +76,7 @@ func TestRank(t *testing.T) {
 	on := map[string]int{}
 	var got []string
 	for range 7 {
-		l := rank(ls, on, noon, keep)[0].Name
+		l := rank(ls, on, noon, keep)[0].ID
 		on[l]++
 		got = append(got, l)
 	}
@@ -96,10 +96,10 @@ func TestRank(t *testing.T) {
 
 func TestChatMayUseTheReserve(t *testing.T) {
 	low, lower, empty := login("low", 9, 90, 1), login("lower", 90, 4, 1), login("empty", 0, 90, 1)
-	if got := forChat([]Login{empty, lower, low}, nil, noon); len(got) != 2 || got[0].Name != "low" {
+	if got := forChat([]Login{empty, lower, low}, nil, noon); len(got) != 2 || got[0].ID != "low" {
 		t.Error("what tasks leave free is for the person:", got)
 	}
-	if got := forChat([]Login{low, login("free", 20, 20, 6)}, nil, noon); len(got) != 1 || got[0].Name != "free" {
+	if got := forChat([]Login{low, login("free", 20, 20, 6)}, nil, noon); len(got) != 1 || got[0].ID != "free" {
 		t.Error("the reserve comes last:", got)
 	}
 	if got := rank([]Login{low, lower}, nil, noon, keep); len(got) > 0 {
@@ -112,7 +112,7 @@ func TestSettings(t *testing.T) {
 	var wait sync.WaitGroup
 	for i := range 20 {
 		wait.Go(func() {
-			settings(func(c *Config) { c.Logins = append(c.Logins, Login{Name: fmt.Sprint("x", i)}) })
+			settings(func(c *Config) { c.Logins = append(c.Logins, Login{ID: fmt.Sprint("x", i)}) })
 		})
 	}
 	wait.Wait()
@@ -156,7 +156,7 @@ func world(t *testing.T, names ...string) (repo string, dir func(login string) s
 		os.MkdirAll(dir(n), 0o700)
 		put(dir(n), "usage", uses(32, 50, 72*time.Hour))
 		put(dir(n), ".claude.json", "{}")
-		c.Logins = append(c.Logins, Login{Name: n, Dir: dir(n)})
+		c.Logins = append(c.Logins, Login{ID: n, Dir: dir(n)})
 	}
 	save("config.json", c)
 	repo = filepath.Join(root, "shop")
@@ -373,20 +373,20 @@ func TestWaitsForRoom(t *testing.T) {
 		t.Error("it went on before the limit was over")
 	}
 
-	Login{Name: "a"}.refuse(time.Now().Add(-time.Hour))
+	Login{ID: "a"}.refuse(time.Now().Add(-time.Hour))
 	put(dir("a"), "limit", "")
 	j, err := run("Add a line", options{On: "here"}, new(bytes.Buffer))
 	if err == nil || j.State != "failed" {
 		t.Fatal("this limit is far away:", j, err)
 	}
 	os.Remove(filepath.Join(dir("a"), "limit"))
-	Login{Name: "a"}.refuse(time.Now().Add(2 * time.Second))
+	Login{ID: "a"}.refuse(time.Now().Add(2 * time.Second))
 	if err := j.do(new(bytes.Buffer)); err != nil {
 		t.Error("it has begun, so it should wait:", err)
 	}
 
-	Login{Name: "a"}.refuse(time.Now().Add(time.Hour))
-	if _, err := run("Add a line", options{On: "here"}, new(bytes.Buffer)); err == nil || !strings.Contains(err.Error(), "no login has room") {
+	Login{ID: "a"}.refuse(time.Now().Add(time.Hour))
+	if _, err := run("Add a line", options{On: "here"}, new(bytes.Buffer)); err == nil || !strings.Contains(err.Error(), "no account has room") {
 		t.Error("nothing has begun, so the person should hear it now:", err)
 	}
 }
@@ -558,7 +558,7 @@ func TestCloudRests(t *testing.T) {
 		_, done, _ := j.came()
 		return done
 	})
-	if err := j.cloud(Login{Name: "a", Dir: dir("a")}, new(bytes.Buffer)); err != nil || strings.HasSuffix(j.Branch, "-2") || j.Answer == "" {
+	if err := j.cloud(Login{ID: "a", Dir: dir("a")}, new(bytes.Buffer)); err != nil || strings.HasSuffix(j.Branch, "-2") || j.Answer == "" {
 		t.Error("the work was there already:", j, err)
 	}
 }
@@ -567,7 +567,7 @@ func TestEmpty(t *testing.T) {
 	_, dir := world(t, "a")
 	fast(t)
 	for left, want := range map[time.Duration]bool{time.Hour: true, -time.Hour: false} {
-		if put(dir("a"), "usage", uses(100, 49, left)); (Login{Name: "a"}).empty() != want {
+		if put(dir("a"), "usage", uses(100, 49, left)); (Login{ID: "a"}).empty() != want {
 			t.Error("a window that ended", -left, "ago is used up:", !want)
 		}
 	}
@@ -819,7 +819,7 @@ func TestOpen(t *testing.T) {
 	put(dir("a"), "usage", uses(32, 80, 72*time.Hour))
 	says(t, "_usage")
 	s := says(t, "--verbose")
-	for _, want := range []string{"login .claude-b\n", "Colony: login b, 68% of its five hours and 50% of its week left", "--model\nopus\n", "--permission-mode\nauto\n", "--verbose"} {
+	for _, want := range []string{"login .claude-b\n", "Colony: account b, 68% of its five hours and 50% of its week left", "--model\nopus\n", "--permission-mode\nauto\n", "--verbose"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("no %q in:\n%s", want, s)
 		}
@@ -845,10 +845,10 @@ func TestOpen(t *testing.T) {
 
 func TestAddLogin(t *testing.T) {
 	world(t, "a")
-	if out := says(t, "login", "work"); !strings.Contains(out, "Signed in.") || strings.Contains(out, "[Y/n]") {
+	if out := says(t, "login"); !strings.Contains(out, "Signed in.") || strings.Contains(out, "[Y/n]") {
 		t.Error("where nobody can answer it should not ask:", out)
 	}
-	if ls := config().Logins; len(ls) != 2 || ls[1].Name != "work" || filepath.Base(ls[1].Dir) != ".claude-work" {
+	if ls := config().Logins; len(ls) != 2 || ls[1].ID != "account-2" || filepath.Base(ls[1].Dir) != ".claude-account-2" {
 		t.Error(ls)
 	}
 	if out := says(t, "version"); !strings.HasPrefix(out, "colony ") {

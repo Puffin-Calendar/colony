@@ -1,4 +1,4 @@
-// Colony opens Claude Code on the login with the most room, and lets it hand tasks to the person's other logins, to the
+// Colony opens Claude Code on the account with the most room, and lets it hand tasks to the person's other accounts, to the
 // cloud and to their other computers. It decides by fixed rules: nothing in here asks a model.
 package main
 
@@ -15,21 +15,22 @@ import (
 	"time"
 )
 
-const help = `colony                     open Claude Code here, on the login with the most room
+const help = `colony                     open Claude Code here, on the account with the most room
 colony -c                  go on with the last chat of this folder
-colony setup               choose logins, add one, add a computer
+colony setup               choose accounts, add or rename one, add a computer
 colony computer            print the line that adds another computer to this project
 colony lend                on that computer: do tasks for this one; "colony lend off" ends it
 colony check               do one tiny task in every place, to see that all works
-colony where               what is left on each login, and what each computer does
+colony where               what is left on each account, and what each computer does
 colony stats [<task>]      what the tasks of this project took: time, account, model and cost, or all of one task
-colony login <name>        sign in again, or add a login
+colony login [<account>]   add an account, or sign in to one again
+colony rename <account> <new name>
 colony version
 
 What the chat uses:
 colony run "task"          do a task beside the chat, on a branch of its own; ends when the task is done
     --on <place>           cloud, here, or a computer; without it the cloud for a project on GitHub, else here while there is room
-    --login <name>         without it the login with the most room
+    --account <name>       its name or email; without it the one with the most room
     --model <name>         without it the one in Colony's settings, the newest Opus
 colony jobs                the tasks of this project
 colony tell <task> "..."   give a task that is at work a message
@@ -61,6 +62,7 @@ func main() {
 	case "run":
 		o, t, err := request(args[1:])
 		fail(err)
+		fail(o.account())
 		if t == "" || t == "-" {
 			b, _ := io.ReadAll(os.Stdin)
 			t = strings.TrimSpace(string(b))
@@ -91,11 +93,12 @@ func main() {
 		wd, _ := os.Getwd()
 		repo, err := project(wd)
 		fail(err)
+		name, wide := labels()
 		for _, j := range jobs() {
 			if j.Repo != repo {
 				continue
 			}
-			fmt.Printf("%-8s %7v  %-12s %-12s %s  %s\n", j.State, j.took(), j.Where, j.Login, j.ID, j.URL)
+			fmt.Printf("%-8s %7v  %-12s %-*s %s  %s\n", j.State, j.took(), j.Where, wide, name(j.Login), j.ID, j.URL)
 		}
 	case "where":
 		where(os.Stdout)
@@ -111,7 +114,15 @@ func main() {
 	case "check":
 		fail(check())
 	case "login":
-		fail(signIn(text(1)))
+		fail(enter(text(1)))
+	case "rename":
+		fail(settings(func(c *Config) {
+			ls := accounts()
+			l, err := account(ls, append(args, "")[1])
+			fail(err)
+			fail(rename(ls, l.ID, text(2)))
+			c.Logins = ls
+		}))
 	case "_usage":
 		logins(0)
 		clean(io.Discard) // what it cannot do now, the next chat that opens does
@@ -128,7 +139,7 @@ func main() {
 func request(args []string) (o options, task string, err error) {
 	var words []string
 	for i := 0; i < len(args); i++ {
-		to := map[string]*string{"--on": &o.On, "--login": &o.Login, "--model": &o.Model}[args[i]]
+		to := map[string]*string{"--on": &o.On, "--account": &o.Login, "--model": &o.Model}[args[i]]
 		switch {
 		case to != nil && i+1 < len(args):
 			i++
@@ -144,6 +155,21 @@ func request(args []string) (o options, task string, err error) {
 	return o, strings.TrimSpace(strings.Join(words, " ")), nil
 }
 
+// account turns what the person calls an account into its id. The accounts of another computer are known only there.
+func (o *options) account() error {
+	if o.Login == "" {
+		return nil
+	} else if o.On != "" && o.On != "here" && o.On != "cloud" {
+		if strings.Contains(o.Login, "@") {
+			return fmt.Errorf("Colony sends no email to other computers: give the name that the account has on %s", o.On)
+		}
+		return nil
+	}
+	l, err := account(accounts(), o.Login)
+	o.Login = l.ID
+	return err
+}
+
 func fail(err error) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -153,7 +179,7 @@ func fail(err error) {
 
 const brief = `# Colony
 
-The person opened you with Colony. Besides your own tools you can hand tasks to their other logins, to the cloud and to their other computers. They run at the same time as you and use up nothing of this login:
+The person opened you with Colony. Besides your own tools you can hand tasks to their other accounts, to the cloud and to their other computers. They run at the same time as you and use up nothing of this account:
 
     %[1]s run "<the task>"
 
@@ -164,7 +190,7 @@ Call it with run_in_background: you hear when the task ends, and the output says
 - You hear once for each command, when it ends. Tasks that belong together go into one command, so that they do not break into the talk one by one: ` + "`%[1]s run \"<one>\" & %[1]s run \"<two>\" & wait`" + `. When the person changes their mind about a task at work, write to it: ` + "`%[1]s tell <task> \"...\"`" + `.
 - Whoever does a task does not hand out others, and cannot ask you. What the person has told you and it needs to know goes into the task.
 - When a task is done, say in a few words what came out. Bring its branch in when the person says so, then ` + "`%[1]s drop <task>`" + `.
-- ` + "`%[1]s where`" + ` shows logins and computers, ` + "`%[1]s jobs`" + ` the tasks, ` + "`%[1]s help`" + ` the rest.`
+- ` + "`%[1]s where`" + ` shows accounts and computers, ` + "`%[1]s jobs`" + ` the tasks, ` + "`%[1]s help`" + ` the rest.`
 
 // open becomes Claude Code: after its last line nothing of Colony is left on the screen or in memory.
 func open(args []string) error {
@@ -182,22 +208,22 @@ func open(args []string) error {
 	}
 	self, _ := os.Executable()
 	wd, _ := os.Getwd()
-	last := map[string]string{} // the login of the last chat in each folder
+	last := map[string]string{} // the id of the account of the last chat in each folder
 	load("last.json", &last)
 	ls := logins(time.Hour)
 	on, _ := running()
 	order := forChat(ls, on, time.Now())
 	if slices.ContainsFunc(args, func(a string) bool { return slices.Contains([]string{"-c", "--continue", "-r", "--resume"}, a) }) {
-		if i := slices.IndexFunc(ls, func(l Login) bool { return l.Name == last[wd] }); i >= 0 {
-			order = ls[i : i+1] // a chat stays with the login it was made on
+		if i := slices.IndexFunc(ls, func(l Login) bool { return l.ID == last[wd] }); i >= 0 {
+			order = ls[i : i+1] // a chat stays with the account it was made on
 		}
 	}
 	if len(order) == 0 {
 		where(os.Stderr)
-		return fmt.Errorf("no login has room now")
+		return fmt.Errorf("no account has room now")
 	}
 	l := order[0]
-	change("last.json", &last, func() { last[wd] = l.Name })
+	change("last.json", &last, func() { last[wd] = l.ID })
 	if repo, err := project(wd); err == nil {
 		if err := l.trust(repo); err != nil {
 			fmt.Fprintln(os.Stderr, err) // then Claude Code asks
@@ -209,7 +235,7 @@ func open(args []string) error {
 
 	settings, _ := json.Marshal(map[string]any{"hooks": map[string]any{"SessionStart": []any{map[string]any{"matcher": "startup",
 		"hooks": []any{map[string]any{"type": "command", "command": quote(self) + " _hello"}}}}}})
-	hello := fmt.Sprintf("Colony: login %s, %.0f%% of its five hours and %.0f%% of its week left. ", l.Name, l.Five, l.Week)
+	hello := fmt.Sprintf("Colony: account %s, %.0f%% of its five hours and %.0f%% of its week left. ", l.Name, l.Five, l.Week)
 	if !l.SignInEnd.IsZero() && time.Until(l.SignInEnd) < 3*24*time.Hour {
 		hello += "Its sign-in ends " + l.SignInEnd.Local().Format("Monday") + ": colony login " + l.Name + ". "
 	}
@@ -237,14 +263,19 @@ func leftover(wd string) (s string) {
 func where(out io.Writer) {
 	ls := logins(2 * time.Minute)
 	on, at := running()
-	for _, l := range byRoom(ls, on, time.Now(), keep) {
-		fmt.Fprintf(out, "%v   %d running\n", l, on[l.Name])
+	_, wide := labels()
+	mail := 0
+	for _, l := range ls {
+		mail = max(mail, len(l.Email))
 	}
-	fmt.Fprintf(out, "%-12s %d running, room for %d\n", "here", at["here"], max(0, slots-at["here"]))
+	for _, l := range byRoom(ls, on, time.Now(), keep) {
+		fmt.Fprintf(out, "%-*s %-*s  %v   %d running\n", wide, l.Name, mail, l.Email, l, on[l.ID])
+	}
+	fmt.Fprintf(out, "%-*s %d running, room for %d\n", wide, "here", at["here"], max(0, slots-at["here"]))
 	wd, _ := os.Getwd()
 	repo, _ := project(wd)
 	others, _ := computers(repo)
 	for _, c := range others {
-		fmt.Fprintf(out, "%-12s %s, heard of %v ago\n", c.Name, c.Says, time.Since(c.Heard).Round(time.Minute))
+		fmt.Fprintf(out, "%-*s %s, heard of %v ago\n", wide, c.Name, c.Says, time.Since(c.Heard).Round(time.Minute))
 	}
 }
