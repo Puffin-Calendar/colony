@@ -17,6 +17,7 @@ import (
 // TestMain lets a test start this program as colony itself, to stop it from outside.
 func TestMain(m *testing.M) {
 	if os.Getenv("COLONY_AS_PROGRAM") != "" {
+		stale = 3 * time.Second
 		look, near, far = 200*time.Millisecond, 200*time.Millisecond, 500*time.Millisecond
 		main()
 		return
