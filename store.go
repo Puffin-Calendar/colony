@@ -12,8 +12,8 @@ import (
 
 type Config struct {
 	Logins []Login `json:"logins"`
-	Most   int     `json:"most"`            // tasks at the same time on one login
-	Model  string  `json:"model"`           // the same on every login, whatever its own settings say
+	Most   int     `json:"most"`            // tasks at the same time on one account
+	Model  string  `json:"model"`           // the same on every account, whatever its own settings say
 	Mode   string  `json:"mode"`            // Claude Code's permission mode; deny rules hold in every mode
 	Me     string  `json:"me,omitempty"`    // what this computer is called where it lends itself
 	Lends  []Lend  `json:"lends,omitempty"` // for whom it does so
@@ -106,7 +106,7 @@ func replace(file string, v any) error {
 	return os.Rename(t, file)
 }
 
-// locked lets one colony at a time read the usage and choose a login, so tasks started in the same moment spread out.
+// locked lets one colony at a time read the usage and choose an account, so tasks started in the same moment spread out.
 func locked(f func()) {
 	defer turn("lock")()
 	f()

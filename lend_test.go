@@ -415,7 +415,8 @@ func TestAutostart(t *testing.T) {
 
 func TestShare(t *testing.T) {
 	world(t, "a", "b")
-	a, b := config().Logins[0], config().Logins[1]
+	ls := accounts()
+	a, b := ls[0], ls[1]
 	secret := "sk-ant-" + strings.Repeat("x", 30)
 	sh(fmt.Sprintf(`cd %s && mkdir -p skills/one skills/two skills/synced/x skills/.trash agents projects/p rules && echo 1 > skills/one/SKILL.md
 		printf '#!/bin/sh\n' > skills/one/run.sh; chmod +x skills/one/run.sh; echo K=1 > skills/one/.env; echo k > skills/one/my.pem; echo mine > skills/two/SKILL.md

@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// own is what people make for themselves in the folder of a login, says code.claude.com/docs/en/claude-directory. The
+// own is what people make for themselves in the folder of an account, says code.claude.com/docs/en/claude-directory. The
 // rest there belongs to the account or to the work done with it. Plugins need no copy: settings.json names them, and
 // Claude Code then fetches them itself.
 var own = []string{"settings.json", "CLAUDE.md", "keybindings.json", "skills", "agents", "commands", "rules", "output-styles", "themes", "workflows"}
@@ -22,7 +22,7 @@ var (
 	secretText = regexp.MustCompile(`sk-[\w-]{16}|gh[a-z]_\w{16}|github_pat_\w{16}|xox[a-z]-[\w-]{10}|A[KS]IA[0-9A-Z]{16}|eyJ[\w-]{16}|(?i:bearer|basic) +[\w.+/=-]{16}`)
 )
 
-// share gives a login the settings of another one and says in a line what it copied and what it left out. What the login
+// share gives an account the settings of another one and says in a line what it copied and what it left out. What the account
 // has already stays as it is.
 func share(from, to Login) string {
 	var copied, left []string

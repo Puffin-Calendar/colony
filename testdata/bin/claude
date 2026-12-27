@@ -8,7 +8,12 @@ case "$*" in
 	[ -e "$d/out" ] && echo '{"loggedIn":false}' && exit 1
 	echo '{"loggedIn":true,"email":"a@b.c","loginExpiresAt":"2030-01-02T03:04:05Z"}'
 	;;
-"auth login") mkdir -p "$d"; rm -f "$d/out"; echo "Signed in." ;;
+"auth login")
+	[ -n "$FAKE_CANCEL" ] && exit 1
+	mkdir -p "$d"; rm -f "$d/out"; echo "Signed in."
+	[ -z "$FAKE_EMAIL" ] || echo "{\"oauthAccount\":{\"emailAddress\":\"$FAKE_EMAIL\"}}" > "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+	;;
+"auth logout") touch "$d/out"; echo '{}' > "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" ;;
 "-p /usage") cat "$d/usage" ;;
 "-p "*" --cloud session_"*" --output-format json") [ -e "$d/deaf" ] && exit 1; echo "$2" >> "$d/told"; echo '{"ok":true}' ;;
 "--settings "*) printf '%s\n' "login $(basename "$d")" "$COLONY_HELLO" "$@" ;;

@@ -61,32 +61,32 @@ func when(s, zone string, now time.Time) time.Time {
 	return time.Time{}
 }
 
-// logins gives the logins Colony may use, with numbers no older than max. New ones come from Claude Code itself.
+// logins gives the accounts Colony may use, with numbers no older than max. New ones come from Claude Code itself.
 func logins(max time.Duration) (ls []Login) {
 	locked(func() {
-		ls = config().Logins
+		ls = accounts()
 		known := map[string]Usage{}
 		load("usage.json", &known)
 		var wait sync.WaitGroup
 		for i := range ls {
-			ls[i].Usage = known[ls[i].Name]
+			ls[i].Usage = known[ls[i].ID]
 			if time.Since(ls[i].Asked) >= max {
 				wait.Go(ls[i].refresh)
 			}
 		}
 		wait.Wait()
 		for _, l := range ls {
-			known[l.Name] = l.Usage
+			known[l.ID] = l.Usage
 		}
 		save("usage.json", known)
 	})
 	return ls
 }
 
-// latest is a login with its numbers from now.
+// latest is an account with its numbers from now.
 func (l Login) latest(max time.Duration) Login {
 	for _, x := range logins(max) {
-		if x.Name == l.Name {
+		if x.ID == l.ID {
 			return x
 		}
 	}
@@ -109,8 +109,8 @@ func (l *Login) refresh() {
 func (l Login) refuse(until time.Time) {
 	known := map[string]Usage{}
 	change("usage.json", &known, func() {
-		u := known[l.Name]
+		u := known[l.ID]
 		u.Refused = until.Add(margin)
-		known[l.Name] = u
+		known[l.ID] = u
 	})
 }

@@ -57,7 +57,7 @@ func lend(code string) error {
 	return serve()
 }
 
-// join gets this computer ready for the project in a code: Claude Code, a login, the project, and a name of its own.
+// join gets this computer ready for the project in a code: Claude Code, an account, the project, and a name of its own.
 func join(code string) (l Lend, err error) {
 	b, err := base64.RawURLEncoding.DecodeString(code)
 	if err != nil || len(b) <= ed25519.PublicKeySize {
@@ -70,9 +70,13 @@ func join(code string) (l Lend, err error) {
 	if err := claude(); err != nil {
 		return l, err
 	}
-	if len(config().Logins) == 0 && !known() {
+	if len(config().Logins) == 0 && !known(terminal()) {
 		fmt.Println("Sign in to Claude Code:")
-		if err := signIn("main"); err != nil {
+		ls, err := add(nil)
+		if err == nil {
+			err = settings(func(c *Config) { c.Logins = ls })
+		}
+		if err != nil {
 			return l, err
 		}
 	}
@@ -327,7 +331,7 @@ func (l Lend) look(refused map[string]bool) (work bool, err error) {
 // room says whether this computer can do one more task now.
 func room() bool {
 	on, at := running()
-	free := func(l Login) bool { return on[l.Name] < config().Most }
+	free := func(l Login) bool { return on[l.ID] < config().Most }
 	return at["here"] < slots && slices.ContainsFunc(rank(logins(10*time.Minute), on, time.Now(), keep), free)
 }
 
@@ -353,6 +357,9 @@ func (l Lend) take(ref, at string) bool {
 func (l Lend) start(j *Job, o order) {
 	if j == nil {
 		j = &Job{ID: o.ID, Task: o.Text, Repo: l.Dir, Branch: "colony/" + o.ID, Base: o.Base, Where: "here", Started: time.Now()}
+	}
+	if a, err := account(accounts(), o.Login); err == nil {
+		o.Login = a.ID
 	}
 	j.Asked, j.Order = options{Login: o.Login, Model: o.Model, Once: o.Once}, o.ref()
 	j.save()

@@ -83,13 +83,14 @@ func stats(id string, out io.Writer) error {
 		fmt.Fprintf(out, "No task of this project has ended in the last %d days.\n", days)
 		return nil
 	}
+	name, wide := labels()
 	fmt.Fprintf(out, "The last %d days in this project\n", days)
 	sums(out, "place and model", all, func(j Job) string { return fmt.Sprintf("%-10s %s", j.Where, j.Asked.Model) })
-	sums(out, "account", all, func(j Job) string { return cmp.Or(j.Login, "-") })
-	fmt.Fprintf(out, "\n%-12s  %-7s %8s  %-10s %-12s %-8s %7s  %s\n", "ended", "state", "time", "place", "account", "model", "cost", "task")
+	sums(out, "account", all, func(j Job) string { return cmp.Or(name(j.Login), "-") })
+	fmt.Fprintf(out, "\n%-12s  %-7s %8s  %-10s %-*s %-8s %7s  %s\n", "ended", "state", "time", "place", wide, "account", "model", "cost", "task")
 	for _, j := range all[max(0, len(all)-20):] {
-		fmt.Fprintf(out, "%-12s  %-7s %8v  %-10s %-12s %-8s %7s  %s\n%*s%s\n", j.Ended.Local().Format("2 Jan 15:04"), j.State, j.took(), j.Where,
-			cmp.Or(j.Login, "-"), j.Asked.Model, j.Spent.dollars(), title(j.Task), 73, "", j.ID)
+		fmt.Fprintf(out, "%-12s  %-7s %8v  %-10s %-*s %-8s %7s  %s\n%*s%s\n", j.Ended.Local().Format("2 Jan 15:04"), j.State, j.took(), j.Where,
+			wide, cmp.Or(name(j.Login), "-"), j.Asked.Model, j.Spent.dollars(), title(j.Task), 61+wide, "", j.ID)
 	}
 	fmt.Fprintln(out, "\n`colony stats <task>` shows all of one task. Time counts from giving a task to its end. Cost is what the API would\ncharge, and your plan is not billed for it. Only tasks on this computer say what they used.")
 	return nil
@@ -126,16 +127,21 @@ func sums(out io.Writer, what string, all []Job, name func(Job) string) {
 }
 
 func (j Job) details(out io.Writer) {
-	line := func(name, text string) {
+	line := func(what, text string) {
 		if text != "" {
-			fmt.Fprintf(out, "%-10s %s\n", name, text)
+			fmt.Fprintf(out, "%-10s %s\n", what, text)
 		}
 	}
 	line("task", j.ID)
 	line("state", j.State)
 	line("why", j.Why)
 	line("place", j.Where)
-	line("account", strings.Join(j.Tried, ", then ")) // the last one ended it
+	name, _ := labels()
+	var on []string
+	for _, id := range j.Tried {
+		on = append(on, name(id))
+	}
+	line("account", strings.Join(on, ", then ")) // the last one ended it
 	line("model", strings.TrimSpace(j.Asked.Model+"  "+j.Spent.Model))
 	line("given", j.Started.Local().Format("Mon 2 Jan 15:04:05"))
 	line("time", j.took().String())
