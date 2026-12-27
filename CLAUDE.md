@@ -4,7 +4,7 @@ A small Go program without packages from others. Keep it small: the one before i
 
 - `main.go` commands and opening the chat, `logins.go` the sign-ins, `usage.go` what is
   left on each, `rank.go` which one gets work, `jobs.go` one task from start to end,
-  `copy.go` the copy it works in, `setup.go` onboarding, `share.go` the settings of one login for another, `store.go`
+  `copy.go` the copy it works in, `clean.go` which finished tasks can go, `setup.go` onboarding, `share.go` the settings of one login for another, `store.go`
   files and locks. For other computers: `order.go` the side that gives tasks, `lend.go` the side that does them,
   `autostart.go` its start with the computer. `install.sh` is for people without Go.
 - Nothing here may ask a model. Rules decide, and a rule that is not obvious says why in one line.
