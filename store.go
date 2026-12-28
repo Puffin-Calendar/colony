@@ -13,6 +13,7 @@ import (
 type Config struct {
 	Logins []Login `json:"logins"`
 	Most   int     `json:"most"`            // tasks at the same time on one account
+	Here   int     `json:"here,omitempty"`  // tasks at the same time on this computer; 0 leaves it to its size
 	Model  string  `json:"model"`           // the same on every account, whatever its own settings say
 	Mode   string  `json:"mode"`            // Claude Code's permission mode; deny rules hold in every mode
 	Me     string  `json:"me,omitempty"`    // what this computer is called where it lends itself

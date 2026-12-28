@@ -109,7 +109,8 @@ every minute when it is quiet, puts its own commit in that place to take the tas
 - `colony stats` shows the tasks of a project with their account, model, time and, for those on this computer, cost.
   `colony stats <task>` shows all of one: what it was given and answered, what it changed, why it failed. Both read
   `history.jsonl` beside the settings. Each task that ends adds a line there, which stays on this computer.
-- Settings are in `~/.local/share/colony/config.json`: `logins` (your accounts), `most` (tasks at once on one), `model` and `mode`,
+- Settings are in `~/.local/share/colony/config.json`: `logins` (your accounts), `most` (tasks at once on one), `here` (tasks at once on this
+  computer; without it a quarter of its cores), `model` and `mode`,
   the same for all accounts.
 
 ## State

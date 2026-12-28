@@ -160,7 +160,7 @@ func destination(repo string, asked options) (string, error) {
 		return on, nil
 	} else if on == "" && github(repo) {
 		return "cloud", nil
-	} else if on == "" && (at["here"] < slots || asked.Login != "") { // the account is one of this computer
+	} else if on == "" && (at["here"] < places() || asked.Login != "") { // the account is one of this computer
 		return "here", nil
 	}
 	others, err := computers(repo)
@@ -248,7 +248,7 @@ func (j *Job) pick(tried map[string]bool, out io.Writer) (l Login, err error) {
 		full, next := false, time.Time{}
 		locked(func() {
 			on, at := running()
-			if full = j.Where == "here" && at["here"] >= slots; full {
+			if full = j.Where == "here" && at["here"] >= places(); full {
 				return
 			}
 			ls, next = j.fit(ls, tried, on)

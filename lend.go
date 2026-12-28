@@ -332,7 +332,7 @@ func (l Lend) look(refused map[string]bool) (work bool, err error) {
 func room() bool {
 	on, at := running()
 	open := func(l Login) bool { return on[l.ID] < config().Most }
-	return at["here"] < slots && slices.ContainsFunc(rank(logins(10*time.Minute), on, time.Now()), open)
+	return at["here"] < places() && slices.ContainsFunc(rank(logins(10*time.Minute), on, time.Now()), open)
 }
 
 // take puts our own commit in the place of an order. The other computer may take the order back at the same moment, and
@@ -429,7 +429,7 @@ var beats = map[string]Computer{}
 // beat tells the other computers that this one is there, at once when something changed and otherwise now and then.
 func (l Lend) beat() error {
 	_, at := running()
-	now := Computer{Says: fmt.Sprintf("%d running, room for %d", at["here"], max(0, slots-at["here"])), Heard: time.Now()}
+	now := Computer{Says: fmt.Sprintf("%d running, room for %d", at["here"], max(0, places()-at["here"])), Heard: time.Now()}
 	if last := beats[l.Dir]; last.Says == now.Says && time.Since(last.Heard) < beat {
 		return nil
 	}

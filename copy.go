@@ -96,8 +96,16 @@ func project(dir string) (string, error) {
 	return strings.TrimSuffix(s, "/.git"), err
 }
 
-// slots is how many tasks run on this computer at once: their tests are what makes it slow.
+// slots is how many tasks run on this computer at once when nobody chose: their tests are what makes it slow.
 var slots = max(2, runtime.NumCPU()/4)
+
+// places is how many tasks may run on this computer at once.
+func places() int {
+	if n := config().Here; n > 0 {
+		return n
+	}
+	return slots
+}
 
 func (j *Job) dir(name string) string { return home("work", j.ID, name) }
 func (j *Job) tree() string           { return j.dir("tree") }

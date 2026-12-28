@@ -307,7 +307,7 @@ func where(out io.Writer) {
 	for _, l := range byRoom(ls, on, time.Now()) {
 		fmt.Fprintf(out, "%-*s %-*s  %v   %d running\n", wide, l.Name, mail, l.Email, l, on[l.ID])
 	}
-	fmt.Fprintf(out, "%-*s %d running, room for %d\n", wide, "here", at["here"], max(0, slots-at["here"]))
+	fmt.Fprintf(out, "%-*s %d running, room for %d\n", wide, "here", at["here"], max(0, places()-at["here"]))
 	wd, _ := os.Getwd()
 	repo, _ := project(wd)
 	others, _ := computers(repo)
