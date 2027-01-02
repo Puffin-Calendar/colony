@@ -1,13 +1,13 @@
 #!/bin/sh
 # Installs Colony, or a newer Colony, into ~/.local/bin and nothing else:
-#   curl -fsSL https://raw.githubusercontent.com/Puffin-Calendar/colony/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/puffin-ai/puffin-colony/main/install.sh | sh
 set -eu
 
 say() { printf '%s\n' "$*"; }
 stop() { say "$*" >&2; exit 1; }
 
 main() {
-	from=${COLONY_FROM:-https://github.com/Puffin-Calendar/colony/releases/latest/download}
+	from=${COLONY_FROM:-https://github.com/puffin-ai/puffin-colony/releases/latest/download}
 	case $(uname -s) in
 	Darwin) system=darwin ;;
 	Linux) system=linux ;;
@@ -16,7 +16,7 @@ main() {
 	case $(uname -m) in
 	arm64 | aarch64) chip=arm64 ;;
 	x86_64 | amd64) chip=amd64 ;;
-	*) stop "There is no ready Colony for $(uname -m). With Go: go install github.com/Puffin-Calendar/colony@latest" ;;
+	*) stop "There is no ready Colony for $(uname -m). With Go: clone https://github.com/puffin-ai/puffin-colony and run go build -o colony . there" ;;
 	esac
 	name=colony-$system-$chip bin=$HOME/.local/bin
 
